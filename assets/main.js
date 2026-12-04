@@ -143,6 +143,8 @@
       '.b8-confirm-btn.ok{color:#fff;background:var(--seal,#c1522f);border-color:var(--seal,#c1522f)}' +
       '.b8-confirm-btn.ok.is-danger{background:#a33228;border-color:#a33228}' +
       '.b8-confirm-btn:focus-visible{outline:2px solid var(--seal,#c1522f);outline-offset:2px}' +
+      '.b8-confirm-input{display:block;box-sizing:border-box;width:100%;margin:12px 0 0;padding:9px 11px;font-family:inherit;font-size:14px;color:var(--ink,#23211c);background:var(--card,#fffdf7);border:1px solid var(--line-2,#d3c7ac);border-radius:8px;outline:none}' +
+      '.b8-confirm-input:focus{border-color:var(--seal,#c1522f);box-shadow:0 0 0 2px rgba(193,82,47,.14)}' +
       'body.b8-confirm-lock{overflow:hidden}';
     document.head.appendChild(s);
   }
@@ -207,6 +209,78 @@
       B8.on(wrap, 'click', function (ev) { if (ev.target === wrap) close(false); });
       document.addEventListener('keydown', onKey, true);
       setTimeout(function () { try { okBtn.focus({ preventScroll: true }); } catch (e) { try { okBtn.focus(); } catch (e2) {} } }, 40);
+    });
+  };
+
+  /* ---------- 页面内输入框 ----------
+     替代 window.prompt；返回 Promise<string|null>，取消 / Esc / 点遮罩 resolve(null)。 */
+  B8.prompt = function (message, opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      ensureConfirmStyle();
+      confirmLock++;
+      document.body.classList.add('b8-confirm-lock');
+
+      var wrap = document.createElement('div');
+      wrap.className = 'b8-confirm';
+      wrap.setAttribute('role', 'dialog');
+      wrap.setAttribute('aria-modal', 'true');
+      wrap.innerHTML =
+        '<div class="b8-confirm-card">' +
+          '<h3 class="b8-confirm-title" id="b8-prompt-title">' + B8.esc(opts.title || '请输入') + '</h3>' +
+          '<p class="b8-confirm-msg" id="b8-prompt-msg"></p>' +
+          '<input class="b8-confirm-input" type="text" autocomplete="off" spellcheck="false">' +
+          '<div class="b8-confirm-actions">' +
+            '<button class="b8-confirm-btn cancel" type="button">' + B8.esc(opts.cancelText || '取消') + '</button>' +
+            '<button class="b8-confirm-btn ok" type="button">' + B8.esc(opts.okText || '确定') + '</button>' +
+          '</div>' +
+        '</div>';
+      wrap.setAttribute('aria-labelledby', 'b8-prompt-title');
+      wrap.setAttribute('aria-describedby', 'b8-prompt-msg');
+      wrap.querySelector('.b8-confirm-msg').textContent = String(message == null ? '' : message);
+      var input = wrap.querySelector('.b8-confirm-input');
+      input.value = opts.value == null ? '' : String(opts.value);
+      if (opts.placeholder) input.placeholder = String(opts.placeholder);
+      if (opts.maxLength) input.maxLength = Math.max(1, Number(opts.maxLength) || 200);
+      document.body.appendChild(wrap);
+
+      var lastFocus = document.activeElement;
+      var closed = false;
+      var okBtn = wrap.querySelector('.b8-confirm-btn.ok');
+      var cancelBtn = wrap.querySelector('.b8-confirm-btn.cancel');
+
+      function close(value) {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener('keydown', onKey, true);
+        confirmLock = Math.max(0, confirmLock - 1);
+        if (!confirmLock) document.body.classList.remove('b8-confirm-lock');
+        wrap.classList.add('is-out');
+        setTimeout(function () {
+          if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+          if (lastFocus && lastFocus.focus) {
+            try { lastFocus.focus({ preventScroll: true }); } catch (e) { try { lastFocus.focus(); } catch (e2) {} }
+          }
+        }, 140);
+        resolve(value);
+      }
+
+      function submit() { close(String(input.value == null ? '' : input.value)); }
+
+      function onKey(ev) {
+        if (ev.key === 'Escape') { ev.preventDefault(); close(null); }
+        else if (ev.key === 'Enter') { ev.preventDefault(); submit(); }
+      }
+
+      B8.on(cancelBtn, 'click', function () { close(null); });
+      B8.on(okBtn, 'click', submit);
+      B8.on(wrap, 'click', function (ev) { if (ev.target === wrap) close(null); });
+      B8.on(input, 'input', function () { input.classList.remove('is-err'); });
+      document.addEventListener('keydown', onKey, true);
+      setTimeout(function () {
+        try { input.focus({ preventScroll: true }); } catch (e) { try { input.focus(); } catch (e2) {} }
+        if (opts.select !== false) { try { input.select(); } catch (e) {} }
+      }, 40);
     });
   };
 
@@ -758,6 +832,7 @@
     if (!document.body || document.body.getAttribute('data-site') !== 'fun') return;
     var el = null;
     var busy = false;
+    var lastSig = '';
 
     function labels(scopes) {
       var arr = Array.isArray(scopes) ? scopes : [];
@@ -769,6 +844,7 @@
     function remove() {
       if (el && el.parentNode) el.parentNode.removeChild(el);
       el = null;
+      lastSig = '';
     }
 
     function banKey() {
@@ -799,7 +875,9 @@
       var dismissed = '';
       try { dismissed = localStorage.getItem('b8.ban.dismissed') || ''; } catch (e) {}
       if (dismissed === sig) { remove(); return; }
-      if (el) return;
+      if (el && lastSig === sig) return;
+      remove();
+      lastSig = sig;
       el = document.createElement('div');
       el.id = 'b8-ban-banner';
       el.className = 'b8-ban-banner';
@@ -821,6 +899,22 @@
       });
     }
 
+    function applyState(st) {
+      if (!B8.auth || !B8.auth.isLogged || !B8.auth.isLogged()) { remove(); return; }
+      var key = banKey();
+      var was = '';
+      try { was = localStorage.getItem(key) || ''; } catch (e) {}
+      if (!st || !st.banned) {
+        remove();
+        if (was) {
+          try { localStorage.removeItem(key); } catch (e) {}
+          showLift();
+        }
+        return;
+      }
+      show(st);
+    }
+
     function refresh() {
       if (busy) return;
       if (!B8.auth || !B8.auth.isLogged || !B8.auth.isLogged() ||
@@ -828,18 +922,7 @@
       busy = true;
       B8.sb.rpc('b8_ban_state', { p_token: B8.auth.token() }).then(function (st) {
         busy = false;
-        var key = banKey();
-        var was = '';
-        try { was = localStorage.getItem(key) || ''; } catch (e) {}
-        if (!st || !st.banned) {
-          remove();
-          if (was) {
-            try { localStorage.removeItem(key); } catch (e) {}
-            showLift();
-          }
-          return;
-        }
-        show(st);
+        applyState(st);
       }).catch(function () {
         busy = false;
         remove();
@@ -847,11 +930,103 @@
     }
 
     document.addEventListener('b8:auth', refresh);
-    window.addEventListener('load', refresh);
-    document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) refresh();
+    document.addEventListener('b8:ws-ban', function (ev) {
+      applyState(ev && ev.detail ? ev.detail : null);
     });
-    setInterval(refresh, 60000);
+    refresh();
+  }
+
+  /* ---------- 通知与禁言 WebSocket 推送（替代全站轮询） ---------- */
+  function initEventsWs() {
+    if (typeof WebSocket === 'undefined') return;
+    var wsUrl = '';
+    try {
+      if (location.protocol === 'https:' && /(^|\.)bhsf202808\.fun$/.test(location.hostname)) {
+        wsUrl = 'wss://' + location.host + '/ws/events';
+      } else {
+        var api = (window.B8_CONFIG && (window.B8_CONFIG.engineApi || (window.B8_CONFIG.ai && window.B8_CONFIG.ai.api))) || '';
+        if (api) wsUrl = String(api).replace(/^http/i, 'ws').replace(/\/+$/, '') + '/ws/events';
+      }
+    } catch (e) {}
+    if (!wsUrl) return;
+
+    var ws = null;
+    var pingTimer = 0;
+    var reconnTimer = 0;
+    var retryMs = 3000;
+    var closedByUnload = false;
+
+    function currentToken() {
+      try {
+        if (!B8.auth || !B8.auth.isLogged || !B8.auth.isLogged()) return '';
+        return (B8.auth.memberToken && B8.auth.memberToken()) || (B8.auth.token && B8.auth.token()) || '';
+      } catch (e) { return ''; }
+    }
+
+    function sendAuth() {
+      if (!ws || ws.readyState !== 1) return;
+      try { ws.send(JSON.stringify({ type: 'auth', token: currentToken() })); } catch (e) {}
+    }
+
+    function connect() {
+      if (closedByUnload) return;
+      if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+      try { ws = new WebSocket(wsUrl); } catch (e) { scheduleReconnect(); return; }
+
+      ws.onopen = function () {
+        retryMs = 3000;
+        var tok = currentToken();
+        if (tok) sendAuth();
+        clearInterval(pingTimer);
+        pingTimer = setInterval(function () {
+          if (ws && ws.readyState === 1) {
+            try { ws.send(JSON.stringify({ type: 'ping', t: Date.now() })); } catch (e) {}
+          }
+        }, 30000);
+      };
+
+      ws.onmessage = function (ev) {
+        var msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (!msg || !msg.type) return;
+        if (msg.type === 'notice') {
+          try {
+            document.dispatchEvent(new CustomEvent('b8:ws-notice', { detail: msg.items || [] }));
+          } catch (e) {}
+        } else if (msg.type === 'ban') {
+          try {
+            document.dispatchEvent(new CustomEvent('b8:ws-ban', { detail: msg.state || { banned: false, scopes: [] } }));
+          } catch (e) {}
+        }
+      };
+
+      ws.onclose = function () {
+        clearInterval(pingTimer);
+        pingTimer = 0;
+        ws = null;
+        scheduleReconnect();
+      };
+      ws.onerror = function () {};
+    }
+
+    function scheduleReconnect() {
+      if (closedByUnload || reconnTimer) return;
+      reconnTimer = setTimeout(function () {
+        reconnTimer = 0;
+        retryMs = Math.min(30000, retryMs * 2);
+        connect();
+      }, retryMs);
+    }
+
+    B8.events = { sendAuth: sendAuth };
+    document.addEventListener('b8:auth', sendAuth);
+    window.addEventListener('pagehide', function () {
+      closedByUnload = true;
+      clearInterval(pingTimer);
+      clearTimeout(reconnTimer);
+      if (ws) { try { ws.close(); } catch (e) {} }
+    });
+    connect();
   }
 
   /* ---------- 破纪录即时提示：服务端返回 record=true 时立刻告诉玩家 ---------- */
@@ -916,6 +1091,7 @@
     initRecordToast();
     initActivity();
     initBanNotice();
+    initEventsWs();
     loadConsole();
     document.addEventListener('b8:auth', loadConsole);
   }

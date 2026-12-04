@@ -19,23 +19,60 @@
   var keys = [];
   var scores = [];
   var worship = [];
+  var overallRows = [];
   var scoreError = '';
   var scoreGame = '';
   var deletions = [];
   var visits = [];
+  var visitTimer = 0;
+  var visitFilter = 'all';
+  var visitQuery = '';
+  var visitOpenKeys = {};
   var codeSaves = [];
   var judges = [];
   var bans = [];
   var banBusy = false;
-  var banSelectedNo = '';
   var feedback = [];
+  var sudokuAcRows = [];
   var feedbackUnread = 0;
   var feedbackBadgeBusy = false;
   var feedbackBadgeAt = 0;
+  var solPrompt = null;
+  var solItems = [];
+  var solTotal = 0;
+  var solQuery = '';
+  var solEditId = 0;
+  var security = null;
+  var securityAt = 0;
+  var securityBusy = false;
+  var securityErr = '';
+
+  function notifyEvents(kind, memberNo) {
+    try {
+      if (typeof fetch !== 'function') return;
+      var base = '';
+      if (location.protocol === 'https:' && location.hostname === 'api.bhsf202808.fun') {
+        base = '';
+      } else {
+        base = String((window.B8_CONFIG && (window.B8_CONFIG.engineApi || (window.B8_CONFIG.ai && window.B8_CONFIG.ai.api))) || '').replace(/\/+$/, '');
+      }
+      if (!base && location.hostname !== 'api.bhsf202808.fun') return;
+      fetch(base + '/events/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-b8-token': tok()
+        },
+        body: JSON.stringify({ kind: kind, member_no: memberNo || '' })
+      }).catch(function () {});
+    } catch (e) {}
+  }
 
   var GAMES = [
     { key: '', name: '全部' },
+    { key: '__overall', name: '总榜' },
     { key: '2048', name: '2048' },
+    { key: '2048time', name: '2048 · 计时' },
     { key: 'memory', name: '记忆翻牌' },
     { key: 'schulte', name: '舒尔特方格' },
     { key: 'piano', name: '钢琴辉' },
@@ -65,16 +102,32 @@
 
   function tok() { return B8.auth.token(); }
   function esc(s) { return B8.esc(s == null ? '' : s); }
+  // v4.11.17：以前所有「函数不存在」都让人去跑 fix-v3.3.sql，安全页会显示错的补丁名。
+  // 现在按报错里出现的函数名，指向真正需要跑的那份增量 SQL。
+  var PATCH_OF = {
+    b8_login_fail: 'fix-v4.11.15-login-risk.sql',
+    b8_login_fail_list: 'fix-v4.11.15-login-risk.sql',
+    b8_arcade_rank: 'fix-v4.11.23-rank-sum-drawguess.sql',
+    b8_arcade_record_collapse: 'fix-v4.11.23-rank-sum-drawguess.sql',
+    b8_arcade_games_list: 'fix-v4.11.23-rank-sum-drawguess.sql'
+  };
   function errText(e) {
     var m = e && e.message ? String(e.message) : '网络异常';
     if (/function|schema cache|does not exist|Could not find|还没建好/i.test(m)) {
-      return '数据库还没更新：请先在 Supabase SQL Editor 跑一遍最新 fix-v3.3.sql';
+      for (var k in PATCH_OF) {
+        if (PATCH_OF.hasOwnProperty(k) && m.indexOf(k) >= 0) {
+          return '数据库还没更新：这个功能要先跑 supabase/' + PATCH_OF[k];
+        }
+      }
+      return '数据库还没更新：请先跑 更新日志.md 最上面那条写的最新增量 SQL';
     }
     return esc(m);
   }
 
   /* ---------- 外壳 ---------- */
   function close() {
+    if (visitTimer) clearInterval(visitTimer);
+    visitTimer = 0;
     if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
     panel = null;
   }
@@ -112,13 +165,12 @@
       { key: 'deletions', name: '最近删除' },
       { key: 'code', name: '代码' },
       { key: 'judges', name: '评测' },
-      { key: 'info', name: '信息课' }
+      { key: 'solutions', name: '题解' },
+      { key: 'security', name: '安全' }
     ];
-    if (document.body.getAttribute('data-site') !== 'fun') {
-      tabs = tabs.filter(function (t) { return t.key !== 'feedback' && t.key !== 'info'; });
-    } else if (!(B8.auth && B8.auth.isSuper && B8.auth.isSuper())) {
-      // 信息课改名只给超级管理员，普通管理员不显示这个 tab。
-      tabs = tabs.filter(function (t) { return t.key !== 'info'; });
+    var isFunSite = document.body.getAttribute('data-site') === 'fun';
+    if (!isFunSite) {
+      tabs = tabs.filter(function (t) { return t.key !== 'feedback' && t.key !== 'solutions'; });
     }
 
     // 永久管理员没有提权会话（auth.state().elev 是 null），
@@ -137,10 +189,12 @@
       '<h3 class="modal-title">控制台</h3>' +
       '<div class="console-head-actions">' +
         '<span class="console-head-dot" id="console-feedback-dot" hidden></span>' +
+        (isFunSite ? '<a class="btn ghost sm" href="ai.html?admin=1">AI 监管</a>' : '') +
         '<button class="btn ghost sm" type="button" id="console-close">关闭</button>' +
       '</div>' +
       '</div>' +
       '<p class="modal-note">' + sub + '</p>' +
+      '<div id="console-risk-slot"></div>' +
       '<div class="chip-row console-tabs">';
     tabs.forEach(function (t) {
       html += '<button class="chip' + (tab === t.key ? ' on' : '') + '" type="button" data-tab="' +
@@ -159,6 +213,7 @@
     });
 
     if (tab === 'members') loadMembers();
+    else if (tab === 'security') loadSecurity();
     else if (tab === 'bans') loadBans();
     else if (tab === 'feedback') loadFeedback();
     else if (tab === 'keys') loadKeys();
@@ -166,9 +221,22 @@
     else if (tab === 'deletions') loadDeletions();
     else if (tab === 'code') loadCodeSaves();
     else if (tab === 'judges') loadJudges();
-    else if (tab === 'info') loadInfo();
+    else if (tab === 'solutions') loadSolutions();
     else if (tab === 'visits') loadVisits();
     else loadScores();
+
+    // 每次打开 / 切 tab 都看一下有没有人反复输错密码（60 秒内用缓存，不重复打库）
+    refreshRisk(false);
+    scheduleVisits();
+  }
+
+  function scheduleVisits() {
+    if (visitTimer) clearInterval(visitTimer);
+    visitTimer = 0;
+    if (tab !== 'visits' || !panel) return;
+    visitTimer = setInterval(function () {
+      if (tab === 'visits' && panel) loadVisits();
+    }, 60 * 1000);
   }
 
   function body() { return document.getElementById('console-body'); }
@@ -176,6 +244,140 @@
   function fail(err) {
     var b = body();
     if (b) b.innerHTML = '<p class="form-status err">读取失败：' + errText(err) + '</p>';
+  }
+
+  /* ---------- 安全：谁在反复输错密码（只有超管看得到） ---------- */
+  function secTime(v) {
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return B8.date(v);
+    return d.toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
+    });
+  }
+
+  function secDevice(ua) {
+    ua = String(ua || '');
+    var plat = /iPhone|iPad|Android|Mobile/i.test(ua) ? '手机' : '电脑';
+    var br = '其他浏览器';
+    if (/MicroMessenger/i.test(ua)) br = '微信';
+    else if (/Edg\//.test(ua)) br = 'Edge';
+    else if (/Firefox\//.test(ua)) br = 'Firefox';
+    else if (/Chrome\//.test(ua)) br = 'Chrome';
+    else if (/Safari\//.test(ua)) br = 'Safari';
+    return plat + ' · ' + br;
+  }
+
+  function paintRisk() {
+    var slot = document.getElementById('console-risk-slot');
+    if (!slot) return;
+    var sm = (security && security.summary) || {};
+    var n = Number(sm.fails24) || 0;
+    if (!n) { slot.innerHTML = ''; return; }
+    slot.innerHTML = '<button type="button" id="console-risk" style="display:block;width:100%;' +
+      'text-align:left;margin:2px 0 10px;padding:9px 11px;border:1px solid var(--seal);' +
+      'border-radius:8px;background:rgba(193,82,47,.08);color:var(--seal);font-size:12px;' +
+      'line-height:1.6;cursor:pointer;font-family:var(--sans)">' +
+      '⚠ 风险提示：近 24 小时有 <b>' + n + '</b> 次密码输错，涉及 <b>' +
+      (Number(sm.nos24) || 0) + '</b> 个学号。点这里看是谁、要不要重置 →</button>';
+    var btn = document.getElementById('console-risk');
+    if (btn) B8.on(btn, 'click', function () { tab = 'security'; render(); });
+  }
+
+  function refreshRisk(force) {
+    if (!panel) return;
+    if (!force && security && Date.now() - securityAt < 60000) {
+      paintRisk();
+      if (tab === 'security') paintSecurity();
+      return;
+    }
+    if (securityBusy) return;
+    securityBusy = true;
+    B8.sb.rpc('b8_login_fail_list', { p_token: tok(), p_limit: 40 }).then(function (res) {
+      securityBusy = false;
+      security = res || { summary: {}, rows: [] };
+      securityAt = Date.now();
+      securityErr = '';
+      paintRisk();
+      if (tab === 'security') paintSecurity();
+    }, function (err) {
+      securityBusy = false;
+      securityErr = errText(err);
+      if (tab === 'security') paintSecurity();
+    });
+  }
+
+  function loadSecurity() {
+    var b = body();
+    if (b && !security) b.innerHTML = '<p class="form-note">读取中…</p>';
+    if (security) paintSecurity();
+    refreshRisk(false);
+  }
+
+  function paintSecurity() {
+    var b = body();
+    if (!b) return;
+    if (securityErr && !security) {
+      b.innerHTML = '<p class="form-status err">读取失败：' + securityErr + '</p>';
+      return;
+    }
+    var sm = (security && security.summary) || {};
+    var rows = (security && security.rows) || [];
+    var n24 = Number(sm.fails24) || 0;
+
+    var html = '<div class="console-block">' +
+      '<h4 class="console-block-title">密码输错 · 风险提示</h4>' +
+      '<p class="console-meta">近 24 小时 <b>' + n24 + '</b> 次，涉及 <b>' +
+        (Number(sm.nos24) || 0) + '</b> 个学号；近 7 天 ' + (Number(sm.fails7) || 0) +
+        ' 次，近 30 天 ' + (Number(sm.fails30) || 0) + ' 次。</p>' +
+      '<p class="form-note" style="margin:6px 0 0">只有超管能看到这一页；记录里没有密码，' +
+        '只有学号、时间和设备。某个学号反复输错，多半是忘了密码——在「成员」里生成临时密码，' +
+        '私聊告诉他，别发在群里。</p>' +
+      '<div class="chip-row" style="margin-top:8px">' +
+        '<button class="btn ghost sm" type="button" id="sec-refresh">刷新</button>' +
+      '</div></div>';
+
+    if (!rows.length) {
+      html += '<p class="form-note">最近 7 天没有输错的记录。</p>';
+    } else {
+      html += '<div class="console-list">';
+      rows.forEach(function (r) {
+        var name = r.name ? esc(r.name) : '（花名册里没有这个学号）';
+        html += '<div class="console-row">' +
+          '<div class="console-main">' +
+            '<div class="console-title">' + name +
+              ' <span class="console-dim">' + esc(r.no) + '</span></div>' +
+            '<div class="console-meta">近 24 小时 <b>' + (Number(r.fails24) || 0) +
+              '</b> 次 · 近 7 天 ' + (Number(r.fails7) || 0) + ' 次 · 最后一次 ' +
+              esc(secTime(r.last_at)) + ' · ' + esc(secDevice(r.ua)) + '</div>' +
+          '</div>' +
+          '<div class="chip-row">' +
+            '<button class="btn ghost sm" type="button" data-sec-reset="' + esc(r.no) +
+              '" title="生成一个随机临时密码">临时密码</button>' +
+          '</div></div>';
+      });
+      html += '</div>';
+    }
+
+    b.innerHTML = html;
+    B8.on(document.getElementById('sec-refresh'), 'click', function () { refreshRisk(true); });
+    B8.qsa('[data-sec-reset]', b).forEach(function (btn) {
+      B8.on(btn, 'click', function () {
+        var no = btn.getAttribute('data-sec-reset');
+        B8.confirm('把 ' + no + ' 的密码重置成随机临时密码？\n原密码是哈希，取不回来，只能重置。\n' +
+          '重置后请私聊把新密码发给本人。', {
+          title: '重置成临时密码', okText: '重置', danger: true
+        }).then(function (ok) {
+          if (!ok) return;
+          btn.disabled = true;
+          B8.sb.rpc('b8_super_temp_pass', { p_token: tok(), p_no: no }).then(function (res) {
+            B8.confirm('临时密码（' + res.student_no + '）：\n\n' + res.temp_pass +
+              '\n\n私聊发给本人，让他登录后在右上角姓名 →「修改密码」里自己改。', {
+              title: '临时密码', okText: '复制密码', cancelText: '关闭'
+            }).then(function (copyIt) { if (copyIt) B8.copy(res.temp_pass); });
+          }).catch(function (err) { btn.disabled = false; B8.toast(errText(err)); });
+        });
+      });
+    });
   }
 
   /* ---------- 信息课：主页「消息」按钮改名 ---------- */
@@ -338,7 +540,7 @@
       infoPaint('');
     }).catch(function () {
       if (infoSaving || epoch !== infoEpoch) return;
-      infoPaint('数据库还没更新 fix-v3.5.sql；当前是本机缓存的名字。', true);
+      infoPaint('数据库还没更新（见 更新日志.md 最上面那条增量 SQL）；当前是本机缓存的名字。', true);
     });
   }
 
@@ -621,10 +823,128 @@
     b.insertBefore(box, b.firstChild);
   }
   /* ---------- 上线记录 ---------- */
+  // IP 属地：服务器的 /ai/geo（离线 ip2region 库，访客 IP 不出服务器）。
+  // 拿不到就只显示 IP，不影响列表。
+  var GEO_API = (window.B8_CONFIG && (window.B8_CONFIG.engineApi ||
+    (window.B8_CONFIG.ai && window.B8_CONFIG.ai.api))) || '';
+  var geoCache = {};
+
+  function primeGeo(list) {
+    if (!GEO_API) return Promise.resolve();
+    var want = [];
+    (list || []).forEach(function (v) {
+      var ip = String((v && v.ip) || '');
+      if (ip && geoCache[ip] === undefined && want.indexOf(ip) < 0 && want.length < 300) want.push(ip);
+    });
+    if (!want.length) return Promise.resolve();
+
+    var batches = [];
+    for (var i = 0; i < want.length; i += 200) batches.push(want.slice(i, i + 200));
+
+    return batches.reduce(function (chain, batch) {
+      return chain.then(function () {
+        return fetch(GEO_API + '/ai/geo?ips=' + encodeURIComponent(batch.join(',')), {
+          headers: { 'x-b8-token': tok() },
+          cache: 'no-store'
+        }).then(function (r) {
+          return r.ok ? r.json() : null;
+        }).then(function (j) {
+          var regions = (j && j.regions) || {};
+          Object.keys(regions).forEach(function (ip) { geoCache[ip] = regions[ip] || ''; });
+        }).catch(function () {});
+      });
+    }, Promise.resolve()).then(function () {}).catch(function () {});
+  }
+
+  function geoOf(ip) {
+    return (ip && geoCache[ip]) ? geoCache[ip] : '';
+  }
+
+  /* ---------- 地域闸：一键只允许国内 / 只允许北京 ---------- */
+  // 真正拦人的是 nginx（静态页也拦）；这里只写开关，root 的 timer 10 秒内落地。
+  var gate = null;          // { mode, label, key } 或 { error:true }
+  var gateBusy = false;
+
+  function loadGate() {
+    if (!GEO_API) return Promise.resolve();
+    return fetch(GEO_API + '/ai/gate', {
+      headers: { 'x-b8-token': tok() },
+      cache: 'no-store'
+    }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      gate = j || null;
+    }).catch(function () {
+      gate = { error: true };
+    });
+  }
+
+  function setGate(mode, rotate) {
+    if (gateBusy || !GEO_API) return;
+    gateBusy = true;
+    paintVisits();
+    fetch(GEO_API + '/ai/gate', {
+      method: 'POST',
+      headers: { 'x-b8-token': tok(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: mode, rotate: !!rotate })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error((j && j.detail) || ('HTTP ' + r.status));
+        gate = j;
+      });
+    }).catch(function (e) {
+      gate = gate || {};
+      gate.error = true;
+      gate.errorText = (e && e.message) || '切换失败';
+    }).then(function () {
+      gateBusy = false;
+      paintVisits();
+    });
+  }
+
+  function gateCard() {
+    if (!GEO_API) return '';
+    if (!gate) return '<div class="console-card"><p class="form-note">正在读取地域闸状态…</p></div>';
+
+    if (gate.error) {
+      return '<div class="console-card">' +
+        '<p class="form-note">地域闸状态读不到：' + esc(gate.errorText || '服务器没回话') +
+        '（不影响上面的记录）</p></div>';
+    }
+
+    var modes = [
+      { key: 'off', name: '谁都能进' },
+      { key: 'cn', name: '只允许国内' },
+      { key: 'bj', name: '只允许北京' }
+    ];
+    var btns = modes.map(function (m) {
+      var on = gate.mode === m.key;
+      return '<button class="chip' + (on ? ' on' : '') + '" type="button" data-gate-mode="' + m.key +
+        '" aria-pressed="' + (on ? 'true' : 'false') + '"' + (gateBusy ? ' disabled' : '') + '>' +
+        esc(m.name) + '</button>';
+    }).join('');
+
+    return '<div class="console-card">' +
+      '<div class="console-title">地域闸 <span class="console-dim">当前：' + esc(gate.label || gate.mode) + '</span></div>' +
+      '<div class="chip-row" style="margin-top:8px">' + btns +
+        '<button class="btn ghost sm" type="button" data-gate-rotate="1"' + (gateBusy ? ' disabled' : '') +
+        '>换通行码</button></div>' +
+      '<p class="form-note" style="margin-top:8px">' +
+        '开了以后，<b>整站（含行情接口和静态页）</b>只放行名单里的 IP：' +
+        '「国内」= 中国 IP 段，「北京」= 北京 IP 段。切换后 <b>最多 10 秒</b>生效。' +
+        '本机 127.0.0.1 永远放行（监控脚本用）。' +
+      '</p>' +
+      '<p class="form-note">通行码：<code>' + esc(gate.key || '—') + '</code>' +
+        '（人在国外时打开 <code>' + 'https://bhsf202808.fun/b8gate?k=' + esc(gate.key || '') +
+        '</code> 就会给自己发一个 30 天有效期的通行 cookie）</p>' +
+      '</div>';
+  }
+
   function loadVisits() {
     B8.sb.rpc('b8_super_visits', { p_token: tok(), p_limit: 10000 }).then(function (rows) {
       visits = rows || [];
-      paintVisits();
+      Promise.all([primeGeo(visits), loadGate()]).then(paintVisits, paintVisits);
     }, fail);
   }
 
@@ -651,83 +971,162 @@
     var b = body();
     if (!b) return;
     if (!visits.length) {
-      b.innerHTML = '<p class="form-note">还没有上线记录。等大家打开一次站点就会有了。</p>';
+      b.innerHTML = gateCard() +
+        '<p class="form-note">还没有上线记录。等大家打开一次站点就会有了。</p>';
+      bindGate(b);
       return;
     }
 
-    // 先按时间正序，同一人 30 分钟内连续打开合并成一组；组按最新时间倒序。
-    var items = visits.map(function (v) {
-      var d = visitDate(v.opened_at);
-      var p = String(v.path || '首页');
-      var m = /^\[([^\]]+)\]\s*(.*)$/.exec(p);
-      var anon = !v.member_no;
-      return {
-        member_no: v.member_no,
-        name: anon ? '未登录访客' : (v.name || v.member_no),
-        ip: String(v.ip || ''),
-        anon: anon,
-        path: p,
-        action: m ? m[1] : '',
-        detail: m ? m[2] : p,
-        at: d ? d.getTime() : 0,
-        raw: v.opened_at
-      };
-    }).filter(function (v) { return v.at > 0; }).sort(function (a, b) { return a.at - b.at; });
+    var now = Date.now();
+    var mergedPack = mergeVisitGroups(visits, now);
+    var items = mergedPack.items;
+    var allGroups = mergedPack.groups;
 
-    var groups = [];
-    var last = {};
-    items.forEach(function (v) {
-      var key = v.anon ? ('ip:' + v.ip) : v.member_no;
-      var g = last[key];
-      if (g && v.at - g.end <= 30 * 60 * 1000) {
-        g.end = v.at;
-        g.items.push(v);
-      } else {
-        g = {
-          member_no: v.member_no,
-          name: v.name,
-          ip: v.ip,
-          anon: v.anon,
-          start: v.at,
-          end: v.at,
-          items: [v]
-        };
-        groups.push(g);
-        last[key] = g;
-      }
+    var qNorm = String(visitQuery || '').trim().toLowerCase();
+    var groups = allGroups.filter(function (g) {
+      if (visitFilter === 'member' && g.anon) return false;
+      if (visitFilter === 'live' && !g.live) return false;
+      if (!qNorm) return true;
+      var hay = (g.name + ' ' + (g.member_no || '') + ' ' + (g.ip || '') + ' ' +
+        (geoOf(g.ip) || '') + ' ' + (g.trail || '')).toLowerCase();
+      return hay.indexOf(qNorm) >= 0;
     });
-    groups.sort(function (a, b) { return b.end - a.end; });
 
     var anonCount = items.filter(function (v) { return v.anon; }).length;
-    var html = '<p class="form-note">同一人 / 同一 IP 30 分钟内连续记录合并成一组；点开可看每次。' +
-      '共 ' + items.length + ' 条记录（未登录 ' + anonCount + ' 条，按 IP 记录）。</p>' +
-      '<div class="console-list">';
+    var livePeople = {};
+    var active24h = {};
+    allGroups.forEach(function (g) {
+      var pKey = g.anon ? ('ip:' + g.ip) : g.member_no;
+      if (g.live) livePeople[pKey] = 1;
+      if (!g.anon && (now - g.showEnd) <= 24 * 3600 * 1000) active24h[g.member_no] = 1;
+    });
+    var liveCount = Object.keys(livePeople).length;
+    var active24Count = Object.keys(active24h).length;
 
-    groups.forEach(function (g) {
+    var html = gateCard() +
+      '<div class="visit-stats-bar">' +
+        '<span class="visit-stat-pill is-live">当前在线 <b>' + liveCount + '</b> 人</span>' +
+        '<span class="visit-stat-pill">24h 活跃同学 <b>' + active24Count + '</b> 人</span>' +
+        '<span class="visit-stat-pill">合并后 <b>' + allGroups.length + '</b> 次上线</span>' +
+        '<span class="visit-stat-pill is-muted">原始 ' + items.length + ' 条（访客 ' + anonCount + '）</span>' +
+      '</div>' +
+      '<div class="visit-toolbar">' +
+        '<div class="chip-row">' +
+          '<button class="chip' + (visitFilter === 'all' ? ' on' : '') + '" type="button" data-vf="all">全部</button>' +
+          '<button class="chip' + (visitFilter === 'member' ? ' on' : '') + '" type="button" data-vf="member">仅同学</button>' +
+          '<button class="chip' + (visitFilter === 'live' ? ' on' : '') + '" type="button" data-vf="live">仅在线</button>' +
+        '</div>' +
+        '<input class="console-input visit-search" id="visit-search" type="search" maxlength="40" ' +
+          'placeholder="搜姓名 / 学号 / IP / 页面…" value="' + esc(visitQuery) + '">' +
+      '</div>' +
+      '<p class="form-note">同一人（未登录按同 IP）在 <b>30 分钟内</b> 的多次打开与换页自动合并为一条上线记录；' +
+      '在线时长按活跃区间并集去重计算（多标签页不重复叠加，中间关站空档不虚增）。点任意一条展开明细。</p>' +
+      '<div class="console-list" id="visit-group-list">';
+
+    if (!groups.length) {
+      html += '<p class="form-note">没有符合筛选条件的上线记录。</p>';
+    }
+
+    groups.forEach(function (g, idx) {
       var sd = new Date(g.start);
-      var ed = new Date(g.end);
+      var ed = new Date(g.showEnd);
       var sameDay = sd.toDateString() === ed.toDateString();
       var range;
-      if (g.items.length === 1) {
-        range = visitClock(g.start);
+      if (g.live) {
+        range = visitFull(g.start) + '–现在';
+      } else if (g.showEnd - g.start < 60 * 1000 && g.segments.length === 1) {
+        range = visitFull(g.start);
       } else if (sameDay) {
-        range = visitClock(g.start) + '–' + visitClock(g.end);
+        range = visitFull(g.start) + '–' + visitClock(g.showEnd);
       } else {
-        range = visitFull(g.start) + '–' + visitFull(g.end);
+        range = visitFull(g.start) + '–' + visitFull(g.showEnd);
       }
 
-      html += '<details class="visit-group">' +
+      var durBadge = '<span class="visit-mins' + (g.onlineMins >= 20 ? ' is-long' : '') + '">' +
+        '上线 ' + g.onlineMins + ' 分钟</span>';
+      var mergeBadge = g.mergeCount > 1
+        ? ' <span class="console-dim">（合 ' + g.mergeCount + ' 次）</span>'
+        : '';
+      var status = g.live
+        ? ' <span class="visit-live">在线</span>'
+        : (g.hasPage ? ' <span class="console-dim">' + (g.allClosed ? '已关闭' : '已离开') + '</span>' : '');
+      var trailText = g.trail ? ' · ' + esc(g.trail) : '';
+      var isOpen = !!visitOpenKeys[g.groupKey];
+
+      html += '<details class="visit-group" data-vg-idx="' + idx + '" data-vg-key="' + esc(g.groupKey) + '"' +
+        (isOpen ? ' open' : '') + '>' +
         '<summary class="visit-summary">' +
           '<span class="visit-who">' + esc(g.name) +
             ' <span class="console-dim">' +
               esc(g.anon ? ('IP ' + (g.ip || '未知')) : g.member_no) +
+              (geoOf(g.ip) ? ' · ' + esc(geoOf(g.ip)) : '') +
+              trailText +
             '</span></span>' +
-          '<span class="visit-when">' + esc(range) + ' · ' + g.items.length + ' 次</span>' +
+          '<span class="visit-when">' + esc(range) + ' · ' + durBadge + mergeBadge + status + '</span>' +
         '</summary>' +
-        '<div class="visit-items">';
+        '<div class="visit-items">' + (isOpen ? renderVisitGroupItems(g) : '') + '</div></details>';
+    });
 
-      g.items.slice().reverse().forEach(function (v) {
-        html += '<div class="visit-item">' +
+    html += '</div>';
+    b.innerHTML = html;
+
+    B8.qsa('details.visit-group', b).forEach(function (det) {
+      var idx = Number(det.getAttribute('data-vg-idx'));
+      var gKey = det.getAttribute('data-vg-key') || '';
+      var grp = groups[idx];
+      det.addEventListener('toggle', function () {
+        if (det.open) {
+          if (gKey) visitOpenKeys[gKey] = 1;
+          var box = det.querySelector('.visit-items');
+          if (box && !box.innerHTML && grp) {
+            box.innerHTML = renderVisitGroupItems(grp);
+          }
+        } else if (gKey) {
+          delete visitOpenKeys[gKey];
+        }
+      });
+    });
+
+    B8.qsa('[data-vf]', b).forEach(function (btn) {
+      B8.on(btn, 'click', function () {
+        var vf = btn.getAttribute('data-vf') || 'all';
+        if (visitFilter === vf) return;
+        visitFilter = vf;
+        paintVisits();
+      });
+    });
+    var vSearch = document.getElementById('visit-search');
+    if (vSearch) {
+      B8.on(vSearch, 'input', function () {
+        var pos = vSearch.selectionStart;
+        visitQuery = vSearch.value || '';
+        paintVisits();
+        var next = document.getElementById('visit-search');
+        if (next) {
+          next.focus();
+          try { if (pos != null) next.setSelectionRange(pos, pos); } catch (e) {}
+        }
+      });
+    }
+    bindGate(b);
+  }
+
+  function renderVisitGroupItems(g) {
+    var out = '';
+    g.segments.slice().reverse().forEach(function (seg) {
+      if (seg.page) {
+        var stayMin = Math.max(1, Math.round((seg.showEnd - seg.start) / 60000));
+        var stLabel = seg.live ? '在线中' : (seg.closed ? '已关页' : '离开');
+        out += '<div class="visit-item">' +
+          '<span class="visit-time">' + esc(visitFull(seg.start)) + '</span>' +
+          '<span class="visit-path">' +
+            '<b class="visit-action is-page">页面</b> ' + esc(seg.detail || seg.path) +
+            ' <span class="console-dim">· 停留约 ' + stayMin + ' 分钟（' + stLabel + '）</span>' +
+          '</span>' +
+        '</div>';
+      } else {
+        var v = seg.items[0];
+        out += '<div class="visit-item">' +
           '<span class="visit-time">' + esc(visitFull(v.at)) + '</span>' +
           '<span class="visit-path">' +
             (v.action
@@ -735,13 +1134,214 @@
               : esc(v.detail || v.path)) +
           '</span>' +
         '</div>';
-      });
+      }
+    });
+    return out;
+  }
 
-      html += '</div></details>';
+  function mergeVisitGroups(rawList, now) {
+    var MERGE_GAP_MS = 30 * 60 * 1000;   // 半小时内同一人多次上线合并
+    var BRIDGE_GAP_MS = 90 * 1000;       // 90 秒内心跳 / 切页视为连续在线
+    now = Number(now) || Date.now();
+
+    var items = (rawList || []).map(function (v) {
+      var d = visitDate(v.opened_at);
+      var last = visitDate(v.last_seen);
+      var closed = visitDate(v.closed_at);
+      var p = String(v.path || '首页');
+      var m = /^\[([^\]]+)\]\s*(.*)$/.exec(p);
+      var anon = !v.member_no;
+      var atMs = d ? d.getTime() : 0;
+      var lastMs = last ? last.getTime() : atMs;
+      var closedMs = closed ? closed.getTime() : 0;
+      return {
+        member_no: v.member_no || '',
+        name: anon ? '访客' : (v.name || v.member_no),
+        ip: String(v.ip || ''),
+        anon: anon,
+        path: p,
+        sid: String(v.sid || ''),
+        action: m ? m[1] : '',
+        detail: m ? m[2] : p,
+        at: atMs,
+        last: Math.max(atMs, lastMs, closedMs),
+        closed: closedMs,
+        raw: v.opened_at
+      };
+    }).filter(function (v) { return v.at > 0; }).sort(function (a, b) { return a.at - b.at; });
+
+    // 1) 先把同一个页面会话 sid 折成一段 [start, end]
+    var segments = [];
+    var sids = {};
+    items.forEach(function (v) {
+      if (v.sid) {
+        var sg = sids[v.sid];
+        if (!sg) {
+          sg = {
+            sid: v.sid,
+            page: true,
+            member_no: v.member_no,
+            name: v.name,
+            ip: v.ip,
+            anon: v.anon,
+            path: v.path,
+            detail: v.detail,
+            start: v.at,
+            end: Math.max(v.last, v.at),
+            closed: v.closed,
+            items: [v]
+          };
+          sids[v.sid] = sg;
+          segments.push(sg);
+        } else {
+          sg.start = Math.min(sg.start, v.at);
+          sg.end = Math.max(sg.end, v.last, v.at);
+          if (v.closed) sg.closed = Math.max(sg.closed || 0, v.closed);
+          if (!sg.ip && v.ip) sg.ip = v.ip;
+          if (v.detail) sg.detail = v.detail;
+          sg.items.push(v);
+        }
+      } else {
+        segments.push({
+          sid: '',
+          page: false,
+          member_no: v.member_no,
+          name: v.name,
+          ip: v.ip,
+          anon: v.anon,
+          path: v.path,
+          detail: v.detail,
+          action: v.action,
+          start: v.at,
+          end: Math.max(v.last, v.at),
+          closed: v.closed,
+          items: [v]
+        });
+      }
     });
 
-    html += '</div>';
-    b.innerHTML = html;
+    segments.forEach(function (sg) {
+      sg.live = !!(sg.page && !sg.closed && (now - sg.end) < 90 * 1000);
+      sg.showEnd = sg.live ? Math.max(now, sg.end) : sg.end;
+    });
+    segments.sort(function (a, b) { return a.start - b.start; });
+
+    // 2) 按同一人（学号；未登录按 IP）在 30 分钟内滚动合并
+    var groups = [];
+    var lastByPerson = {};
+    segments.forEach(function (sg) {
+      var pKey = sg.anon ? ('ip:' + (sg.ip || 'unknown')) : ('no:' + sg.member_no);
+      var g = lastByPerson[pKey];
+      if (g && (sg.start - g.showEnd) <= MERGE_GAP_MS) {
+        g.end = Math.max(g.end, sg.end);
+        g.showEnd = Math.max(g.showEnd, sg.showEnd);
+        g.live = g.live || sg.live;
+        g.hasPage = g.hasPage || sg.page;
+        if (sg.page && !sg.closed) g.allClosed = false;
+        if (!g.ip && sg.ip) g.ip = sg.ip;
+        if (sg.name && sg.name !== '访客') g.name = sg.name;
+        g.segments.push(sg);
+        Array.prototype.push.apply(g.items, sg.items);
+      } else {
+        g = {
+          personKey: pKey,
+          groupKey: pKey + '@' + sg.start,
+          member_no: sg.member_no,
+          name: sg.name,
+          ip: sg.ip,
+          anon: sg.anon,
+          start: sg.start,
+          end: sg.end,
+          showEnd: sg.showEnd,
+          live: sg.live,
+          hasPage: sg.page,
+          allClosed: sg.page ? !!sg.closed : false,
+          segments: [sg],
+          items: sg.items.slice()
+        };
+        groups.push(g);
+        lastByPerson[pKey] = g;
+      }
+    });
+
+    // 3) 计算合并后每条记录的真实在线分钟数（活跃区间并集）与浏览摘要
+    groups.forEach(function (g) {
+      var ivs = g.segments.map(function (sg) {
+        // 单次动作或刚打开不足 30 秒的会话至少给 30 秒活跃窗（不越过 now），避免瞬时点击算成 0
+        var s = sg.start;
+        var minEnd = Math.min(now, s + (sg.page ? 45 * 1000 : 30 * 1000));
+        var e = Math.max(sg.showEnd, minEnd, s);
+        return [s, e];
+      }).sort(function (a, b) { return a[0] - b[0]; });
+
+      var totalMs = 0;
+      if (ivs.length) {
+        var curS = ivs[0][0];
+        var curE = ivs[0][1];
+        for (var i = 1; i < ivs.length; i++) {
+          if (ivs[i][0] <= curE + BRIDGE_GAP_MS) {
+            if (ivs[i][1] > curE) curE = ivs[i][1];
+          } else {
+            totalMs += Math.max(0, curE - curS);
+            curS = ivs[i][0];
+            curE = ivs[i][1];
+          }
+        }
+        totalMs += Math.max(0, curE - curS);
+      }
+      g.onlineMs = totalMs;
+      g.onlineMins = Math.max(1, Math.round(totalMs / 60000));
+      g.mergeCount = g.segments.length;
+
+      var seenPages = [];
+      g.segments.forEach(function (sg) {
+        var lbl = sg.page ? (sg.detail || sg.path) : (sg.action ? '[' + sg.action + ']' : (sg.detail || sg.path));
+        if (lbl && seenPages.indexOf(lbl) < 0) seenPages.push(lbl);
+      });
+      if (seenPages.length <= 2) {
+        g.trail = seenPages.join(' → ');
+      } else {
+        g.trail = seenPages[0] + ' → ' + seenPages[seenPages.length - 1] + ' 等 ' + seenPages.length + ' 项';
+      }
+    });
+
+    groups.sort(function (a, b) {
+      if (a.live !== b.live) return a.live ? -1 : 1;
+      return b.showEnd - a.showEnd;
+    });
+
+    return { items: items, groups: groups };
+  }
+
+  function bindGate(b) {
+    B8.qsa('[data-gate-mode]', b).forEach(function (btn) {
+      B8.on(btn, 'click', function () {
+        var mode = btn.getAttribute('data-gate-mode');
+        if (!mode || (gate && gate.mode === mode)) return;
+        if (mode !== 'off') {
+          B8.confirm('开启「' + ({ cn: '只允许国内 IP', bj: '只允许北京 IP' }[mode] || mode) +
+            '」？\n开起来以后，名单外的 IP 打开整站都会被拦（连 API 一起），最多 10 秒生效。\n' +
+            '本机 127.0.0.1 永远放行；你在国外的话用下面的通行码。', {
+              title: '开地域闸', okText: '开启', danger: true
+            }).then(function (ok) {
+            if (ok) setGate(mode, false);
+          });
+          return;
+        }
+        setGate(mode, false);
+      });
+    });
+
+    var rot = B8.qsa('[data-gate-rotate]', b)[0];
+    if (rot) {
+      B8.on(rot, 'click', function () {
+        B8.confirm('换一个通行码？旧的立刻失效，已经发出去的 cookie 也会失效。', {
+          title: '换通行码', okText: '换掉'
+        }).then(function (ok) {
+          if (ok) setGate((gate && gate.mode) || 'off', true);
+        });
+      });
+    }
   }
   /* ---------- 封号 ---------- */
   var BAN_SCOPES = [
@@ -752,6 +1352,7 @@
     { key: 'group_chat', name: '禁止群聊发言' },
     { key: 'room_chat', name: '禁止房间聊天' },
     { key: 'lesson', name: '禁止信息课发言' },
+    { key: 'ai', name: '禁止使用 AI' },
     { key: 'play', name: '禁止开房 / 对局' },
     { key: 'chat', name: '禁止所有聊天' },
     { key: 'all', name: '全站封禁' }
@@ -777,10 +1378,46 @@
     }).catch(function (err) {
       var b = body();
       if (b) {
-        b.innerHTML = '<p class="form-status err">封号列表读不出来：' + errText(err) +
-          '<br>如果提示函数不存在，先在 Supabase 跑 <code>supabase/fix-v3.3.sql</code>。</p>';
+        b.innerHTML = '<p class="form-status err">封号列表读不出来：' + errText(err) + '</p>';
       }
     });
+  }
+
+  function ban2(n) { return n < 10 ? '0' + n : '' + n; }
+
+  function banStamp(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.getFullYear() + '-' + ban2(d.getMonth() + 1) + '-' + ban2(d.getDate()) +
+      ' ' + ban2(d.getHours()) + ':' + ban2(d.getMinutes()) + ':' + ban2(d.getSeconds());
+  }
+
+  function banRemain(iso) {
+    if (!iso) return '永久';
+    var ms = new Date(iso).getTime() - Date.now();
+    if (isNaN(ms)) return '';
+    if (ms <= 0) return '已到期';
+    var sec = Math.floor(ms / 1000);
+    var day = Math.floor(sec / 86400); sec -= day * 86400;
+    var hour = Math.floor(sec / 3600); sec -= hour * 3600;
+    var min = Math.floor(sec / 60);
+    if (day) return '剩 ' + day + ' 天 ' + hour + ' 小时';
+    if (hour) return '剩 ' + hour + ' 小时 ' + min + ' 分';
+    return '剩 ' + min + ' 分';
+  }
+
+  function banTimeLine(x) {
+    var parts = [];
+    if (x.expires_at) {
+      parts.push('到 ' + banStamp(x.expires_at) + ' 结束');
+      parts.push(banRemain(x.expires_at));
+    } else {
+      parts.push('永久');
+    }
+    if (x.created_at) parts.push('记录于 ' + banStamp(x.created_at));
+    if (x.created_by) parts.push('操作人 ' + x.created_by);
+    return parts.filter(function (v) { return !!v; }).join(' · ');
   }
 
   function renderBans() {
@@ -793,20 +1430,36 @@
     var expired = (bans || []).filter(function (x) {
       return x && x.expires_at && new Date(x.expires_at).getTime() <= now;
     });
+    var banMap = {};
+    (bans || []).forEach(function (x) { if (x && x.member_no) banMap[x.member_no] = x; });
 
-    var html = '<p class="form-note">选一个人，勾选要禁止的项目，再点「封号」。封号立即生效，' +
-      '被禁止的操作会在服务端被拒绝；也可以只封几天。</p>' +
+    var memberHtml = members.length ? members.map(function (m) {
+      var existing = banMap[m.student_no];
+      var isActive = !!(existing && (!existing.expires_at || new Date(existing.expires_at).getTime() > now));
+      return '<label style="display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:1.5;cursor:pointer">' +
+        '<input type="checkbox" data-ban-member="' + esc(m.student_no) + '">' +
+        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          esc((m.name || '') + '（' + m.student_no + '）') +
+          (isActive ? ' <span class="console-dim">已封</span>' : '') +
+        '</span></label>';
+    }).join('') : '<span class="form-note">成员列表为空。</span>';
+
+    var html = '<p class="form-note">可以一次选多个人，统一勾选项目、时长和原因，再点「封号」。封号立即生效，' +
+      '被禁止的操作会在服务端被拒绝；每个人都会收到一条封号通知。</p>' +
       '<div class="console-row console-ban-form">' +
         '<div class="console-main">' +
-          '<label class="console-field">选人' +
-            '<select class="input" id="ban-member">' +
-              '<option value="">— 选一个同学 —</option>' +
-              members.map(function (m) {
-                return '<option value="' + esc(m.student_no) + '"' +
-                  (banSelectedNo === m.student_no ? ' selected' : '') + '>' +
-                  esc((m.name || '') + '（' + m.student_no + '）') + '</option>';
-              }).join('') +
-            '</select></label>' +
+          '<div class="console-field">' +
+            '<span>选人（可多选） <span class="console-dim" id="ban-selected-count">已选 0 人</span></span>' +
+            '<div style="max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;' +
+              'background:var(--card);padding:9px 10px;display:grid;' +
+              'grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:5px 14px">' +
+              memberHtml +
+            '</div>' +
+            '<div class="chip-row" style="margin-top:6px">' +
+              '<button class="btn ghost sm" type="button" id="ban-select-all">全选</button>' +
+              '<button class="btn ghost sm" type="button" id="ban-select-none">清空选择</button>' +
+            '</div>' +
+          '</div>' +
           '<div class="console-ban-scopes">' +
             BAN_SCOPES.map(function (s) {
               return '<label><input type="checkbox" data-ban-scope="' + s.key + '"> ' + s.name + '</label>';
@@ -816,15 +1469,21 @@
             '<label class="console-field">封多久' +
               '<select class="input" id="ban-days">' +
                 '<option value="0">永久</option><option value="1">1 天</option>' +
-                '<option value="7">7 天</option><option value="30">30 天</option>' +
+                '<option value="3">3 天</option><option value="7">7 天</option>' +
+                '<option value="30">30 天</option><option value="90">90 天</option>' +
+                '<option value="custom">自定义</option>' +
               '</select></label>' +
+            '<label class="console-field" id="ban-custom-wrap" hidden>自定义天数' +
+              '<input class="input" id="ban-custom-days" type="number" min="1" max="3650" step="1" value="14">' +
+            '</label>' +
             '<label class="console-field" style="flex:1 1 220px">原因（可选）' +
               '<input class="input" id="ban-reason" maxlength="200" placeholder="比如：多次刷屏">' +
             '</label>' +
           '</div>' +
+          '<p class="form-note" id="ban-expiry-preview">永久，直到手动解除。</p>' +
           '<div class="chip-row" style="margin-top:8px">' +
             '<button class="btn sm" type="button" id="ban-save">封号</button>' +
-            '<button class="btn ghost sm" type="button" id="ban-clear">解除这个人的封号</button>' +
+            '<button class="btn ghost sm" type="button" id="ban-clear">解除选中的人</button>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -840,8 +1499,7 @@
             ' <span class="console-dim">' + esc(x.member_no) + '</span></div>' +
           '<div class="console-meta">禁止：' +
             (Array.isArray(x.scopes) ? x.scopes.map(banScopeName).join('、') : '—') + '</div>' +
-          '<div class="console-meta">' +
-            (x.expires_at ? '到 ' + esc(B8.dateTime(x.expires_at)) + ' 结束' : '永久') +
+          '<div class="console-meta">' + esc(banTimeLine(x)) +
             (x.reason ? ' · 原因：' + esc(x.reason) : '') +
           '</div>' +
         '</div>' +
@@ -857,7 +1515,9 @@
         html += '<div class="console-row is-off"><div class="console-main">' +
           '<div class="console-title">' + esc(x.member_name || x.member_no) +
             ' <span class="console-dim">' + esc(x.member_no) + '</span></div>' +
-          '<div class="console-meta">已于 ' + esc(B8.dateTime(x.expires_at)) + ' 过期 · 禁止：' +
+          '<div class="console-meta">' +
+            (x.created_at ? '记录于 ' + esc(banStamp(x.created_at)) + ' · ' : '') +
+            '到期 ' + esc(banStamp(x.expires_at)) + ' · 已过期 · 禁止：' +
             (Array.isArray(x.scopes) ? x.scopes.map(banScopeName).join('、') : '—') + '</div>' +
         '</div></div>';
       });
@@ -866,55 +1526,171 @@
 
     b.innerHTML = html;
 
-    var sel = document.getElementById('ban-member');
-    if (sel) B8.on(sel, 'change', function () {
-      banSelectedNo = sel.value;
-      var target = (bans || []).filter(function (x) { return x.member_no === banSelectedNo; })[0];
+    var memberBoxes = B8.qsa('[data-ban-member]', b);
+    var countEl = document.getElementById('ban-selected-count');
+    var autoFill = true;
+
+    function selectedNos() {
+      return memberBoxes.filter(function (cb) { return cb.checked; }).map(function (cb) {
+        return cb.getAttribute('data-ban-member');
+      });
+    }
+
+    function selectedBan(no) {
+      for (var i = 0; i < (bans || []).length; i++) {
+        if (bans[i] && bans[i].member_no === no) return bans[i];
+      }
+      return null;
+    }
+
+    function updateCount() {
+      if (countEl) countEl.textContent = '已选 ' + selectedNos().length + ' 人';
+    }
+
+    function applySelection() {
+      updateCount();
+      if (!autoFill) return;
+      var nos = selectedNos();
+      var scopes = null;
+      if (nos.length) {
+        var first = selectedBan(nos[0]);
+        if (first && Array.isArray(first.scopes)) scopes = first.scopes.slice();
+        for (var i = 1; i < nos.length && scopes; i++) {
+          var target = selectedBan(nos[i]);
+          scopes = scopes.filter(function (s) {
+            return !!(target && Array.isArray(target.scopes) && target.scopes.indexOf(s) >= 0);
+          });
+        }
+      }
       B8.qsa('[data-ban-scope]', b).forEach(function (cb) {
-        var on = !!(target && Array.isArray(target.scopes) && target.scopes.indexOf(cb.getAttribute('data-ban-scope')) >= 0);
-        cb.checked = on;
+        cb.checked = !!(scopes && scopes.indexOf(cb.getAttribute('data-ban-scope')) >= 0);
       });
       var reason = document.getElementById('ban-reason');
-      if (reason) reason.value = target && target.reason ? target.reason : '';
+      if (reason) {
+        var one = nos.length === 1 ? selectedBan(nos[0]) : null;
+        reason.value = one && one.reason ? one.reason : '';
+      }
+    }
+
+    memberBoxes.forEach(function (cb) { B8.on(cb, 'change', applySelection); });
+    B8.qsa('[data-ban-scope]', b).forEach(function (cb) {
+      B8.on(cb, 'change', function () { autoFill = false; });
     });
+
+    var allBtn = document.getElementById('ban-select-all');
+    if (allBtn) B8.on(allBtn, 'click', function () {
+      memberBoxes.forEach(function (cb) { cb.checked = true; });
+      applySelection();
+    });
+
+    var noneBtn = document.getElementById('ban-select-none');
+    if (noneBtn) B8.on(noneBtn, 'click', function () {
+      memberBoxes.forEach(function (cb) { cb.checked = false; });
+      applySelection();
+    });
+
+    var daysSel = document.getElementById('ban-days');
+    var customWrap = document.getElementById('ban-custom-wrap');
+    var customInput = document.getElementById('ban-custom-days');
+    var previewEl = document.getElementById('ban-expiry-preview');
+
+    function selectedDays() {
+      var raw = daysSel ? daysSel.value : '0';
+      if (raw === 'custom') {
+        var n = Number(customInput && customInput.value);
+        if (!isFinite(n) || n < 1 || n > 3650 || Math.floor(n) !== n) return null;
+        return Math.floor(n);
+      }
+      return Number(raw) || 0;
+    }
+
+    function updatePreview() {
+      if (!previewEl) return;
+      var days = selectedDays();
+      if (days === null) {
+        previewEl.className = 'form-status err';
+        previewEl.textContent = '自定义天数要填 1–3650 的整数。';
+        return;
+      }
+      previewEl.className = 'form-note';
+      if (!days) {
+        previewEl.textContent = '永久，直到手动解除。';
+        return;
+      }
+      var until = new Date(Date.now() + days * 86400000);
+      previewEl.textContent = '预计到 ' + banStamp(until.toISOString()) + ' 结束（' +
+        banRemain(until.toISOString()) + '）';
+    }
+
+    function syncCustom() {
+      if (customWrap) customWrap.hidden = !!(daysSel && daysSel.value !== 'custom');
+      updatePreview();
+    }
+
+    if (daysSel) B8.on(daysSel, 'change', syncCustom);
+    if (customInput) B8.on(customInput, 'input', updatePreview);
+    syncCustom();
 
     var save = document.getElementById('ban-save');
     if (save) B8.on(save, 'click', function () {
-      var no = sel ? sel.value : '';
-      if (!no) { B8.toast('先选一个同学'); return; }
+      var nos = selectedNos();
+      if (!nos.length) { B8.toast('先选至少一个同学'); return; }
       var scopes = B8.qsa('[data-ban-scope]:checked', b).map(function (cb) {
         return cb.getAttribute('data-ban-scope');
       });
       if (!scopes.length) { B8.toast('至少勾一个封号项目'); return; }
-      var days = Number((document.getElementById('ban-days') || {}).value) || 0;
+      var days = selectedDays();
+      if (days === null) { B8.toast('自定义天数要填 1–3650 的整数'); return; }
       var reason = (document.getElementById('ban-reason') || {}).value || '';
       if (banBusy) return;
       banBusy = true;
       save.disabled = true;
-      B8.sb.rpc('b8_ban_set', {
-        p_token: tok(), p_no: no, p_scopes: scopes, p_days: days, p_reason: reason
-      }).then(function () {
-        banBusy = false;
-        B8.toast('已封号');
-        loadBans();
-      }).catch(function (err) {
+
+      var jobs = nos.map(function (no) {
+        return B8.sb.rpc('b8_ban_set', {
+          p_token: tok(), p_no: no, p_scopes: scopes, p_days: days, p_reason: reason
+        }).then(function () {
+          return { ok: true, no: no };
+        }, function (err) {
+          return { ok: false, no: no, err: err };
+        });
+      });
+
+      Promise.all(jobs).then(function (results) {
         banBusy = false;
         save.disabled = false;
-        B8.toast(errText(err));
+        var good = results.filter(function (r) { return r.ok; });
+        var bad = results.filter(function (r) { return !r.ok; });
+        if (!bad.length) B8.toast('已封 ' + good.length + ' 人');
+        else B8.toast('已封 ' + good.length + ' 人，' + bad.length + ' 人失败：' + errText(bad[0].err));
+        if (good.length) notifyEvents('ban', good.length === 1 ? good[0].no : '');
+        loadBans();
       });
     });
 
     var clear = document.getElementById('ban-clear');
     if (clear) B8.on(clear, 'click', function () {
-      var no = sel ? sel.value : '';
-      if (!no) { B8.toast('先选一个同学'); return; }
-      B8.confirm('解除 ' + no + ' 的全部封号？', { title: '解除封号', okText: '解除' })
+      var nos = selectedNos();
+      if (!nos.length) { B8.toast('先选至少一个同学'); return; }
+      var who = nos.length === 1 ? '这个人' : ('这 ' + nos.length + ' 个人');
+      B8.confirm('解除选中的' + who + '的全部封号？', { title: '解除封号', okText: '解除' })
         .then(function (ok) {
           if (!ok) return;
-          B8.sb.rpc('b8_ban_remove', { p_token: tok(), p_no: no }).then(function () {
-            B8.toast('已解除');
+          var jobs = nos.map(function (no) {
+            return B8.sb.rpc('b8_ban_remove', { p_token: tok(), p_no: no }).then(function () {
+              return { ok: true, no: no };
+            }, function (err) {
+              return { ok: false, no: no, err: err };
+            });
+          });
+          Promise.all(jobs).then(function (results) {
+            var good = results.filter(function (r) { return r.ok; });
+            var bad = results.filter(function (r) { return !r.ok; });
+            if (!bad.length) B8.toast('已解除 ' + good.length + ' 人');
+            else B8.toast('已解除 ' + good.length + ' 人，' + bad.length + ' 人失败：' + errText(bad[0].err));
+            if (good.length) notifyEvents('ban', good.length === 1 ? good[0].no : '');
             loadBans();
-          }).catch(function (err) { B8.toast(errText(err)); });
+          });
         });
     });
 
@@ -926,12 +1702,14 @@
             if (!ok) return;
             B8.sb.rpc('b8_ban_remove', { p_token: tok(), p_no: no }).then(function () {
               B8.toast('已解除');
+              notifyEvents('ban', no);
               loadBans();
             }).catch(function (err) { B8.toast(errText(err)); });
           });
       });
     });
   }
+
 
   /* ---------- 意见箱 ---------- */
   function paintFeedbackBadge() {
@@ -973,7 +1751,12 @@
   }
 
   function loadFeedback() {
-    B8.sb.rpc('b8_feedback_list', { p_token: tok() }).then(function (rows) {
+    Promise.all([
+      B8.sb.rpc('b8_feedback_list', { p_token: tok() }),
+      B8.sb.rpc('b8_sudoku_ac_list', { p_token: tok() }).catch(function () { return []; })
+    ]).then(function (res) {
+      var rows = res[0];
+      sudokuAcRows = Array.isArray(res[1]) ? res[1] : [];
       feedback = Array.isArray(rows) ? rows : [];
       feedbackUnread = feedback.filter(function (x) { return !x.handled; }).length;
       feedbackBadgeAt = Date.now();
@@ -1008,7 +1791,41 @@
       '</div>';
     });
     html += '</div>';
+    html += '<div class="console-block" style="margin-top:20px;border-top:1px dashed var(--line);padding-top:14px">' +
+      '<div class="console-block-head"><h4 class="console-block-title">数独防作弊阈值</h4>' +
+      '<span class="console-dim">默认 60（0 = 不拦截，100 = 最严）</span></div>' +
+      '<div class="console-add" style="grid-template-columns:140px 110px auto">' +
+        '<div class="field"><label for="sac-no">学号</label>' +
+          '<input class="input" id="sac-no" inputmode="numeric" maxlength="12" placeholder="20282307"></div>' +
+        '<div class="field"><label for="sac-val">阈值 (0–100)</label>' +
+          '<input class="input" id="sac-val" type="number" min="0" max="100" value="60"></div>' +
+        '<button class="btn sm" type="button" id="sac-save">保存阈值</button>' +
+      '</div>';
+    if (sudokuAcRows.length) {
+      html += '<div class="console-list" style="margin-top:8px">';
+      sudokuAcRows.forEach(function (r) {
+        html += '<div class="console-row"><div class="console-main"><div class="console-title">' +
+          esc(r.name || r.member_no) + ' <span class="console-dim">' + esc(r.member_no) + '</span></div></div>' +
+          '<div class="chip-row"><span class="tag plain">阈值 ' + esc(r.threshold) + '</span></div></div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
     b.innerHTML = html;
+
+    var sacBtn = document.getElementById('sac-save');
+    if (sacBtn) {
+      B8.on(sacBtn, 'click', function () {
+        var no = String((document.getElementById('sac-no') || {}).value || '').trim();
+        if (B8.auth && B8.auth.normNo) no = B8.auth.normNo(no);
+        var th = Math.max(0, Math.min(100, Math.round(Number((document.getElementById('sac-val') || {}).value) || 60)));
+        if (!/^\d{6,12}$/.test(no)) { B8.toast('请填有效学号'); return; }
+        sacBtn.disabled = true;
+        B8.sb.rpc('b8_sudoku_ac_set', { p_token: tok(), p_no: no, p_threshold: th })
+          .then(function () { B8.toast('已设置 ' + no + ' 数独阈值为 ' + th); loadFeedback(); })
+          .catch(function (err) { sacBtn.disabled = false; B8.toast(errText(err)); });
+      });
+    }
 
     B8.qsa('[data-fb-handle]', b).forEach(function (btn) {
       B8.on(btn, 'click', function () {
@@ -1182,7 +1999,7 @@
         members = rows || [];
       }, function () { /* 名单取不到也能发「所有人」 */ });
     return ready.then(function () {
-      return B8.sb.rpc('b8_super_notices', { p_token: tok(), p_limit: 50 });
+      return B8.sb.rpc('b8_super_notices', { p_token: tok(), p_limit: 1000 });
     }).then(function (rows) {
       notices = rows || [];
       paintNotices();
@@ -1359,15 +2176,23 @@
       '<button class="btn sm" type="button" id="notice-pub">发布通知</button>' +
     '</div>';
 
-    html += '<div class="console-list">';
-    if (!notices.length) {
-      html += '<p class="form-note">还没发过通知。</p>';
-    }
+    var nowMs = Date.now();
+    var liveNotices = [];
+    var archivedNotices = [];
     notices.forEach(function (n) {
+      var expMs = n.expires_at ? new Date(n.expires_at).getTime() : 0;
+      var expired = !!(n.kind === 'period' && expMs && expMs <= nowMs);
+      if (n.active && !expired) liveNotices.push(n);
+      else archivedNotices.push(n);
+    });
+
+    function renderNoticeRow(n) {
       var bits = [];
-      bits.push(n.active
+      var expMs = n.expires_at ? new Date(n.expires_at).getTime() : 0;
+      var expired = !!(n.kind === 'period' && expMs && expMs <= nowMs);
+      bits.push((n.active && !expired)
         ? '<span class="tag jade">' + (n.kind === 'period' ? '时段' : '单次') + '</span>'
-        : '<span class="tag plain">已关闭</span>');
+        : '<span class="tag plain">' + (expired ? '已过期' : '已关闭') + '</span>');
       if (n.pinned) bits.push('<span class="tag">置顶</span>');
       if (n.level === 'warn') bits.push('<span class="tag">重要</span>');
       var targets = Array.isArray(n.targets) ? n.targets : [];
@@ -1378,7 +2203,7 @@
       var bodyTxt = String(n.body || '');
       if (bodyTxt.length > 60) bodyTxt = bodyTxt.slice(0, 60) + '…';
 
-      html += '<div class="console-row' + (n.active ? '' : ' is-off') + '">' +
+      return '<div class="console-row' + ((n.active && !expired) ? '' : ' is-off') + '">' +
         '<div class="console-main">' +
           '<div class="console-title">' + bits.join(' ') + ' ' + esc(n.title) +
             ' <span class="console-dim">#' + esc(n.id) + '</span></div>' +
@@ -1397,14 +2222,28 @@
         '<div class="chip-row">' +
           '<button class="btn ghost sm" type="button" data-ndetail="' + esc(n.id) + '">' +
             (noticeOpenId === Number(n.id) ? '收起' : '详情') + '</button>' +
-          (n.active
+          ((n.active && !expired)
             ? '<button class="btn ghost sm" type="button" data-nclose="' +
                 esc(n.id) + '">关闭</button>'
             : '') +
         '</div>' +
       '</div>';
-    });
+    }
+
+    html += '<div class="console-list">';
+    if (!notices.length) {
+      html += '<p class="form-note">还没发过通知。</p>';
+    } else if (!liveNotices.length) {
+      html += '<p class="form-note">当前没有生效中的通知。</p>';
+    }
+    liveNotices.forEach(function (n) { html += renderNoticeRow(n); });
     html += '</div>';
+    if (archivedNotices.length) {
+      html += '<details class="console-archive"><summary class="console-archive-sum">已关闭 / 已失效的通知（' +
+        archivedNotices.length + ' 条）</summary><div class="console-list">' +
+        archivedNotices.map(renderNoticeRow).join('') +
+        '</div></details>';
+    }
     b.innerHTML = html;
 
     // 发给谁：所有人 / 指定同学
@@ -1521,6 +2360,7 @@
         noticeAudience = 'all';
         noticeTargets = [];
         noticeTargetQuery = '';
+        notifyEvents('notice');
         loadNotices();
       }).catch(function (err) {
         pub.disabled = false;
@@ -1541,7 +2381,7 @@
           if (!ok) return;
           btn.disabled = true;
           B8.sb.rpc('b8_notice_close', { p_token: tok(), p_id: id })
-            .then(function () { B8.toast('已关闭'); loadNotices(); })
+            .then(function () { B8.toast('已关闭'); notifyEvents('notice'); loadNotices(); })
             .catch(function (err) { btn.disabled = false; B8.toast(errText(err)); });
         });
       });
@@ -1581,6 +2421,13 @@
   function scoreText(g, v) {
     var key = String(g || '');
     var n = Number(v) || 0;
+    if (key === '2048time') {
+      var tcs = 1000000 - n;
+      return tcs > 0 ? msText(tcs) + ' 用时' : n + ' 分';
+    }
+    if (key === 'memory') return Math.max(0, 1000 - n) + ' 步';
+    if (key === 'schulte') return ((60000 - n) / 1000).toFixed(2) + ' 秒';
+    if (key === 'memnum') return (n / 10000).toFixed(2) + ' 分';
     if (key === 'hb:aim') return n + ' 分（越高越好）';
     if (key === 'hb:typing') return (n - 600000) + ' 分';
     if (key === 'hb:typing2') return (n / 100 - 9000).toFixed(2) + ' 分';
@@ -1604,7 +2451,7 @@
     if (key.indexOf('mines:') === 0) return '扫雷 · ' + (map[key.slice(6)] || '');
     if (key.indexOf('piano:') === 0) return '钢琴辉';
     var names = {
-      '2048': '2048', memory: '记忆翻牌', schulte: '舒尔特方格',
+      '2048': '2048', '2048time': '2048 · 计时', memory: '记忆翻牌', schulte: '舒尔特方格',
       suika: '合成小辉辉', memnum: '记忆数字', reflex: '反应时间',
       clickspeed2: '手速测试', clickspeed: '手速测试',
       'hb:sequence': '人类基准 · 序列记忆', 'hb:chimp': '人类基准 · 黑猩猩',
@@ -1613,7 +2460,8 @@
       'hb:verbal': '人类基准 · 词汇', 'hb:number': '人类基准 · 数字',
       'hb:visual': '人类基准 · 视觉',
       'ns:dots': '数感 · 点阵比对', 'ns:numberline': '数感 · 数轴估计',
-      'ns:quantity': '数感 · 总量估算', 'ns:angle': '数感 · 角度估算'
+      'ns:quantity': '数感 · 总量估算', 'ns:angle': '数感 · 角度估算',
+      'ns:circle': '数感 · 手画圆'
     };
     return names[key] || key;
   }
@@ -1676,6 +2524,22 @@
       }).catch(function (err) { scoreError = errText(err); scores = []; paintScores(); });
       return;
     }
+    if (scoreGame === '__overall') {
+      B8.sb.rpc('b8_overall_rank', { p_token: tok(), p_limit: 100 }).then(function (res) {
+        scoreError = '';
+        overallRows = (res && res.rows) || [];
+        paintScores();
+      }).catch(function (err) {
+        var msg = errText(err);
+        if (/function|schema cache|does not exist|Could not find|函数还没建好/i.test(msg)) {
+          msg = '总榜还没初始化：先跑 supabase/fix-v4.11.28-overall-tweaks.sql。';
+        }
+        scoreError = msg;
+        overallRows = [];
+        paintScores();
+      });
+      return;
+    }
     if (scoreGame === '__worship') {
       B8.sb.rpc('b8_super_worship', { p_token: tok(), p_limit: 500 }).then(function (rows) {
         scoreError = '';
@@ -1711,18 +2575,23 @@
 
   function saveWorship(no, total, points, btn) {
     no = String(no == null ? '' : no).replace(/\s/g, '');
-    total = Math.floor(Number(total));
-    points = Math.floor(Number(points));
-    if (!/^\d{6,12}$/.test(no)) { B8.toast('学号是 6–12 位数字'); return; }
-    if (!isFinite(total) || total < 0 || !isFinite(points) || points < 0) {
-      B8.toast('累计次数和剩余点数要是 ≥ 0 的整数');
+    if (B8.auth && B8.auth.normNo) no = B8.auth.normNo(no);
+    var tStr = String(total == null ? '' : total).replace(/[,\s]/g, '').trim();
+    var pStr = String(points == null ? '' : points).replace(/[,\s]/g, '').trim();
+    if (tStr === '') tStr = '0';
+    if (pStr === '') pStr = '0';
+    if (!/^\d{6,12}$/.test(no)) { B8.toast('请填有效学号（8 位学号或班内 1–44）'); return; }
+    if (!/^\d{1,60}$/.test(tStr) || !/^\d{1,60}$/.test(pStr)) {
+      B8.toast('累计次数和剩余点数要是 0–60 位的非负整数');
       return;
     }
+    tStr = tStr.replace(/^0+(?=\d)/, '');
+    pStr = pStr.replace(/^0+(?=\d)/, '');
     if (btn) btn.disabled = true;
     B8.sb.rpc('b8_super_worship_set', {
-      p_token: tok(), p_no: no, p_total: total, p_points: points
+      p_token: tok(), p_no: no, p_total: tStr, p_points: pStr
     }).then(function () {
-      B8.toast('已保存 ' + no + '：' + total + ' 次 / ' + points + ' 点');
+      B8.toast('已保存 ' + no + '：' + tStr + ' 次 / ' + pStr + ' 点');
       loadScores();
     }).catch(function (err) {
       if (btn) btn.disabled = false;
@@ -1741,16 +2610,53 @@
     });
     html += '</div>';
 
+    if (scoreGame === '__overall') {
+      html += '<p class="form-note">总榜把 26 个单项榜经极值放大合成 0–100（Σ = 50 + 6.25×S，S = 前 8 正分 S⁺ + 后 8 负分 S⁻）；' +
+        '这里只读，改分请去对应单项榜。</p>';
+      html += '<div class="console-list">';
+      if (!overallRows.length) {
+        html += '<p class="form-note">总榜还没有数据。</p>';
+      }
+      overallRows.forEach(function (r) {
+        var detail = Array.isArray(r.detail) ? r.detail : [];
+        var items = detail.map(function (d) {
+          var q = Number(d.q) || 0;
+          return d.label + ' ' + (q >= 0 ? '+' : '') + q.toFixed(2);
+        }).join(' · ');
+        var sTxt = (Number(r.s) || 0) >= 0 ? ('+' + (Number(r.s) || 0).toFixed(2)) : (Number(r.s) || 0).toFixed(2);
+        var hlTxt = (r.s_high != null && r.s_low != null)
+          ? '（高+' + Number(r.s_high).toFixed(2) + '/低' + Number(r.s_low).toFixed(2) + '）'
+          : '';
+        html += '<div class="console-row">' +
+          '<div class="console-main">' +
+            '<div class="console-title">' + esc(r.rank) + '. ' + esc(r.name || '同学') +
+              ' <span class="console-dim">Σ ' + (Number(r.sigma) || 0).toFixed(2) +
+              ' · ' + (Number(r.projects) || 0) + ' 项 · S ' + esc(sTxt + hlTxt) +
+              (r.member_no ? ' · ' + esc(r.member_no) : '') + '</span></div>' +
+            '<div class="console-meta">' + esc(items || '—') + '</div>' +
+          '</div>' +
+          '<div class="chip-row"><span class="console-dim">只读</span></div>' +
+        '</div>';
+      });
+      html += '</div>';
+      if (scoreError) {
+        html += '<p class="form-status err">' + esc(scoreError) + '</p>';
+      }
+      b.innerHTML = html;
+      bindScoreTabs(b);
+      return;
+    }
+
     if (scoreGame === '__worship') {
-      html += '<p class="form-note">膜宙金按每个人累计膜拜的次数排序。可以直接改累计次数和剩余点数；' +
+      html += '<p class="form-note">膜宙金按每个人当前点数排序（支持最高 60 位大整数精确读写）；可以直接改累计次数和剩余点数，' +
         '没有记录的人也能在下面新建。</p>';
-      html += '<div class="console-add" style="grid-template-columns:132px 110px 110px auto">' +
+      html += '<div class="console-add" style="grid-template-columns:132px 132px 132px auto">' +
         '<div class="field"><label for="w-no">学号</label>' +
           '<input class="input" id="w-no" inputmode="numeric" maxlength="12" placeholder="20282307"></div>' +
         '<div class="field"><label for="w-total">累计次数</label>' +
-          '<input class="input" id="w-total" type="number" min="0" step="1" placeholder="0"></div>' +
+          '<input class="input" id="w-total" type="text" inputmode="numeric" maxlength="60" placeholder="0"></div>' +
         '<div class="field"><label for="w-points">剩余点数</label>' +
-          '<input class="input" id="w-points" type="number" min="0" step="1" placeholder="0"></div>' +
+          '<input class="input" id="w-points" type="text" inputmode="numeric" maxlength="60" placeholder="0"></div>' +
         '<button class="btn sm" type="button" id="w-add">保存 / 新建</button>' +
         '</div>';
       html += '<div class="console-list">';
@@ -1767,10 +2673,10 @@
             '</div>' +
           '</div>' +
           '<div class="chip-row">' +
-            '<input class="input" type="number" inputmode="numeric" min="0" step="1" style="width:88px" ' +
+            '<input class="input" type="text" inputmode="numeric" maxlength="60" style="width:108px" ' +
               'value="' + esc(w.total) + '" data-w-total="' + esc(w.member_no) + '" ' +
               'title="累计膜拜次数" aria-label="累计膜拜次数">' +
-            '<input class="input" type="number" inputmode="numeric" min="0" step="1" style="width:88px" ' +
+            '<input class="input" type="text" inputmode="numeric" maxlength="60" style="width:108px" ' +
               'value="' + esc(w.points || 0) + '" data-w-points="' + esc(w.member_no) + '" ' +
               'title="剩余点数" aria-label="剩余点数">' +
             '<button class="btn ghost sm" type="button" data-w-save="' + esc(w.member_no) + '">保存</button>' +
@@ -1878,6 +2784,173 @@
     }
   }
 
+  /* ---------- 题解管理（v4.11.14 / v4.11.32） ---------- */
+  function loadSolutions() {
+    Promise.all([
+      B8.sb.rpc('b8_lesson_ai_prompt', {}),
+      B8.sb.rpc('b8_lesson_ai_solution_list', { p_token: tok(), p_q: solQuery || null, p_limit: 200 })
+    ]).then(function (res) {
+      solPrompt = res[0] || {};
+      var lst = res[1] || {};
+      solItems = Array.isArray(lst.items) ? lst.items : [];
+      solTotal = Number(lst.total) || solItems.length;
+      paintSolutions();
+    }, fail);
+  }
+
+  function paintSolutions() {
+    var b = body();
+    if (!b) return;
+    var pr = solPrompt || {};
+    var curText = pr.custom ? (pr.text || '') : (pr.default || '');
+
+    var html = '<div class="console-block">' +
+      '<div class="console-block-head">' +
+        '<h4 class="console-block-title">八班AI 题解系统提示词</h4>' +
+        '<span class="console-dim">' + (pr.custom ? '当前使用自定义提示词' : '当前使用默认提示词') + '</span>' +
+      '</div>' +
+      '<textarea class="console-textarea" id="sol-prompt-text" rows="5" maxlength="6000">' + esc(curText) + '</textarea>' +
+      '<div class="chip-row" style="margin-top:8px">' +
+        '<button class="btn sm" type="button" id="sol-prompt-save">保存提示词</button>' +
+        '<button class="btn ghost sm" type="button" id="sol-prompt-reset">恢复默认</button>' +
+      '</div>' +
+    '</div>';
+
+    html += '<div class="console-block">' +
+      '<div class="console-block-head">' +
+        '<h4 class="console-block-title">单篇题解管理</h4>' +
+        '<span class="console-dim">共 ' + solTotal + ' 题，当前显示 ' + solItems.length + ' 题</span>' +
+      '</div>' +
+      '<div class="chip-row console-search-row">' +
+        '<input class="console-input" id="sol-q" maxlength="60" placeholder="按题号或标题搜索…" value="' + esc(solQuery) + '">' +
+        '<button class="btn ghost sm" type="button" id="sol-search">搜索</button>' +
+      '</div>' +
+      '<div class="console-list">';
+
+    if (!solItems.length) {
+      html += '<p class="form-note">没有找到题目。</p>';
+    }
+
+    solItems.forEach(function (it) {
+      var stTag = it.busy ? '<span class="tag">生成中</span>'
+        : (it.queued ? '<span class="tag">排队重写</span>'
+        : (it.off ? '<span class="tag plain">已停补</span>'
+        : (it.has ? '<span class="tag jade">已有题解</span>' : '<span class="tag plain">待生成</span>')));
+      var jPy = it.judge && it.judge.python3 ? ('Py:' + String(it.judge.python3.status || '').toUpperCase()) : '';
+      var jCpp = it.judge && it.judge.cpp ? ('C++:' + String(it.judge.cpp.status || '').toUpperCase()) : '';
+      var meta = [it.model || '', jPy, jCpp, it.at ? B8.dateTime(it.at) : ''].filter(Boolean).join(' · ');
+
+      html += '<div class="console-row" style="grid-template-columns:minmax(0,1fr) auto">' +
+        '<div class="console-main">' +
+          '<div class="console-title">#' + esc(it.id) + ' ' + esc(it.title || '未命名') + ' ' + stTag + '</div>' +
+          '<div class="console-meta">' + esc(meta || '暂无生成记录') + '</div>' +
+          '<div class="console-sol-edit" id="sol-edit-' + esc(it.id) + '" hidden></div>' +
+        '</div>' +
+        '<div class="chip-row">' +
+          '<button class="btn ghost sm" type="button" data-sol-edit="' + esc(it.id) + '">编辑</button>' +
+          '<button class="btn ghost sm" type="button" data-sol-regen="' + esc(it.id) + '">重写</button>' +
+          '<button class="btn ghost sm" type="button" data-sol-del="' + esc(it.id) + '">删除</button>' +
+        '</div>' +
+      '</div>';
+    });
+    html += '</div></div>';
+    b.innerHTML = html;
+
+    B8.on(document.getElementById('sol-prompt-save'), 'click', function () {
+      var txt = (document.getElementById('sol-prompt-text') || {}).value || '';
+      B8.sb.rpc('b8_lesson_ai_prompt_set', { p_token: tok(), p_text: txt })
+        .then(function () { B8.toast('提示词已保存'); loadSolutions(); })
+        .catch(function (err) { B8.toast(errText(err)); });
+    });
+    B8.on(document.getElementById('sol-prompt-reset'), 'click', function () {
+      B8.sb.rpc('b8_lesson_ai_prompt_set', { p_token: tok(), p_text: '' })
+        .then(function () { B8.toast('已恢复默认提示词'); loadSolutions(); })
+        .catch(function (err) { B8.toast(errText(err)); });
+    });
+    var sq = document.getElementById('sol-q');
+    var sb = document.getElementById('sol-search');
+    if (sb) B8.on(sb, 'click', function () { solQuery = (sq && sq.value) || ''; loadSolutions(); });
+    if (sq) B8.on(sq, 'keydown', function (e) { if (e.key === 'Enter') { solQuery = sq.value || ''; loadSolutions(); } });
+
+    B8.qsa('[data-sol-regen]', b).forEach(function (btn) {
+      B8.on(btn, 'click', function () {
+        var pid = Number(btn.getAttribute('data-sol-regen'));
+        btn.disabled = true;
+        B8.sb.rpc('b8_lesson_ai_solution_admin', { p_token: tok(), p_problem_id: pid, p_action: 'regenerate' })
+          .then(function () { B8.toast('已加入优先重写队列 #' + pid); loadSolutions(); })
+          .catch(function (err) { btn.disabled = false; B8.toast(errText(err)); });
+      });
+    });
+    B8.qsa('[data-sol-del]', b).forEach(function (btn) {
+      B8.on(btn, 'click', function () {
+        var pid = Number(btn.getAttribute('data-sol-del'));
+        B8.confirm('删掉 #' + pid + ' 的 AI 题解？（删后不再自动补，点「重写」才会再生成）', {
+          title: '删除 AI 题解', okText: '删除', danger: true
+        }).then(function (ok) {
+          if (!ok) return;
+          btn.disabled = true;
+          B8.sb.rpc('b8_lesson_ai_solution_admin', { p_token: tok(), p_problem_id: pid, p_action: 'delete' })
+            .then(function () { B8.toast('已删除 #' + pid + ' 题解'); loadSolutions(); })
+            .catch(function (err) { btn.disabled = false; B8.toast(errText(err)); });
+        });
+      });
+    });
+    B8.qsa('[data-sol-edit]', b).forEach(function (btn) {
+      B8.on(btn, 'click', function () {
+        var pid = Number(btn.getAttribute('data-sol-edit'));
+        var box = document.getElementById('sol-edit-' + pid);
+        if (!box) return;
+        if (!box.hidden && solEditId === pid) { box.hidden = true; solEditId = 0; return; }
+        solEditId = pid;
+        box.hidden = false;
+        box.innerHTML = '<p class="form-note">正在读取题解…</p>';
+        B8.sb.rpc('b8_lesson_problem', { p_token: tok(), p_id: pid }).then(function (res) {
+          var ai = (res && res.ai_solution) || {};
+          var codes = Array.isArray(ai.codes) ? ai.codes : [];
+          var py = '', cpp = '';
+          codes.forEach(function (c) {
+            if (c && /py/i.test(c.lang || '')) py = c.code || '';
+            else if (c) cpp = c.code || '';
+          });
+          box.innerHTML =
+            '<label class="console-label">思路正文</label>' +
+            '<textarea class="console-textarea" rows="4" id="se-body-' + pid + '">' + esc(ai.body || '') + '</textarea>' +
+            '<label class="console-label">Python 3 代码</label>' +
+            '<textarea class="console-textarea" rows="5" id="se-py-' + pid + '">' + esc(py) + '</textarea>' +
+            '<label class="console-label">C++17 代码</label>' +
+            '<textarea class="console-textarea" rows="5" id="se-cpp-' + pid + '">' + esc(cpp) + '</textarea>' +
+            '<div class="chip-row" style="margin-top:8px">' +
+              '<button class="btn sm" type="button" id="se-save-' + pid + '">保存修改</button>' +
+            '</div>';
+          B8.on(document.getElementById('se-save-' + pid), 'click', function () {
+            var sv = document.getElementById('se-save-' + pid);
+            sv.disabled = true;
+            var newCodes = [];
+            var vPy = (document.getElementById('se-py-' + pid) || {}).value || '';
+            var vCpp = (document.getElementById('se-cpp-' + pid) || {}).value || '';
+            if (vPy.trim()) newCodes.push({ lang: 'python3', code: vPy });
+            if (vCpp.trim()) newCodes.push({ lang: 'cpp', code: vCpp });
+            B8.sb.rpc('b8_lesson_ai_solution_admin', {
+              p_token: tok(),
+              p_problem_id: pid,
+              p_action: 'save',
+              p_body: (document.getElementById('se-body-' + pid) || {}).value || '',
+              p_codes: newCodes
+            }).then(function () {
+              B8.toast('已保存 #' + pid + ' 题解');
+              loadSolutions();
+            }).catch(function (err) {
+              sv.disabled = false;
+              B8.toast(errText(err));
+            });
+          });
+        }).catch(function (err) {
+          box.innerHTML = '<p class="form-status err">' + errText(err) + '</p>';
+        });
+      });
+    });
+  }
+
   /* ---------- 挂到 ⋯ 菜单 ---------- */
   function mount() {
     if (!B8.auth || !B8.auth.isSuper()) return;
@@ -1921,6 +2994,7 @@
       infoPaint: infoPaint,
       saveInfoLabel: saveInfoLabel,
       loadInfo: loadInfo,
+      mergeVisitGroups: mergeVisitGroups,
       infoLabel: function () { return infoLabel; }
     };
   }

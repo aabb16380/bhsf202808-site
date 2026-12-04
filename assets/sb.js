@@ -8,8 +8,10 @@
    ⚠ 这个文件必须保留 supabase.proxy 通道（v2.171 加、v3.8.6 修回）：
    *.supabase.co 在 Cloudflare 后面，国内手机（尤其 iPhone Safari）
    经常根本连不上，表现就是登录页「网络不通」；请求压根没到 Supabase。
-   所以：API 默认走韩国反代（site-config.js 的 supabase.proxy），
-   反代整条不通时自动回退直连，直连不行再回退反代；坏掉的那条记 60 秒。
+   所以：API 优先走同源 /sb（2026-11-20 加，和页面同一个域名，避免
+   iPhone 把 api.* 当第三方请求拦掉、也省掉 CORS 预检），再走韩国反代
+   （site-config.js 的 supabase.proxy），最后回退直连；坏掉的那条只记 5 秒，
+   避免一次抖动把手机整整一分钟都锁在直连（手机直连常常是不通的）。
    别用 backups/ 里的旧副本覆盖本文件，会把反代逻辑丢掉（2026-11-14 就是这么坏的）。
    ============================================================ */
 (function () {
@@ -20,17 +22,25 @@
   var sbCfg = cfg.supabase || {};
 
   var URL_ = (sbCfg.url || '').replace(/\/+$/, '');      // 直连 Supabase：图片地址 + 兜底
-  var PROXY = (sbCfg.proxy || '').replace(/\/+$/, '');   // 韩国反代：API 主通道
+  var PROXY = (sbCfg.proxy || '').replace(/\/+$/, '');   // 韩国反代：API 备用通道
   var KEY = sbCfg.anonKey || '';
 
-  // 依次尝试的 API 前缀：反代在前，直连在后。
+  // 同源反代：页面在 *.bhsf202808.fun 上时，/sb 和页面同一个域名、同一张证书。
+  // iPhone Safari / 内容拦截器不会按第三方请求处理，也没有 OPTIONS 预检。
+  var SAME = '';
+  try {
+    if (location.protocol === 'https:' && /(^|\.)bhsf202808\.fun$/.test(location.hostname)) SAME = '/sb';
+  } catch (e) {}
+
+  // 依次尝试的 API 前缀：同源在前，韩国反代其次，直连最后。
   // 没有配置 proxy 时（本地/自建），行为和以前完全一样，只连直连地址。
   var BASES = [];
-  if (PROXY) BASES.push(PROXY);
-  if (URL_ && URL_ !== PROXY) BASES.push(URL_);
+  if (SAME) BASES.push(SAME);
+  if (PROXY && BASES.indexOf(PROXY) < 0) BASES.push(PROXY);
+  if (URL_ && BASES.indexOf(URL_) < 0) BASES.push(URL_);
 
   var DOWN = {};          // base → 复活时间戳（毫秒）
-  var DOWN_MS = 60000;    // 一次传输层失败后，60 秒内不再试这条
+  var DOWN_MS = 5000;     // 一次传输层失败后，5 秒内不再试这条（原来是 60 秒）
 
   var sb = B8.sb = {
     ready: !!(URL_ && KEY),
@@ -53,6 +63,9 @@
   }
 
   function hostOf(url) {
+    if (String(url || '').charAt(0) === '/') {
+      try { return location.host; } catch (e) { return '本站'; }
+    }
     var m = /^https?:\/\/([^\/?#]+)/i.exec(url || '');
     return m ? m[1] : String(url || '');
   }
@@ -263,7 +276,11 @@
   /** Storage 上传，返回 public URL（公开图片仍走直连地址，和 v2.171 一致） */
   sb.upload = function (bucket, path, file) {
     var tail = '/storage/v1/object/' + bucket + '/' + path.split('/').map(encodeURIComponent).join('/');
-    return request('POST', tail, undefined, {
+    // v4.0.5：这里以前写的是 undefined，xhrRequest 见到 undefined 就不放 body，
+    // 于是每张图都变成「空 body 的 POST」——要么 400，要么存成 0 字节对象。
+    // 必须把 file 本体传下去（xhrRequest 里 body instanceof Blob 那条分支）。
+    if (!file) return Promise.reject(new Error('没有选中文件'));
+    return request('POST', tail, file, {
       'x-upsert': 'false',
       'Content-Type': file.type || 'application/octet-stream'
     }, 60000).then(function () {

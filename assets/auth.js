@@ -36,6 +36,8 @@
   var resolved = false;
   var listeners = [];
   var autoGate = false;   // 登录门是不是为公开站现造的（.homes）
+  var visitSid = '';      // 当前页面的在线心跳 id
+  var visitTimer = 0;
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
@@ -124,14 +126,62 @@
     };
   }
 
+  function visitDead(err) {
+    var msg = String((err && (err.message || (err.detail && err.detail.message))) || '');
+    return !!(err && (err.status === 401 || /28000|登录已过期|请先登录|账号已停用|你已被封号/.test(msg)));
+  }
+
   function pingVisit() {
     if (!B8.sb || !B8.sb.ready || !state.member || !state.member.token) return;
     var path = '';
     try { path = location.pathname.split('/').pop() || 'index.html'; } catch (e) {}
     B8.sb.rpc('b8_presence_ping', {
       p_token: state.member.token,
-      p_path: path
-    }).catch(function () {});
+      p_path: path,
+      p_sid: visitSid
+    }).then(function (res) {
+      if (res && res.sid) visitSid = res.sid;
+    }).catch(function (err) {
+      // 被停用 / 被封号后服务端已删掉令牌；下一次心跳直接清本地登录并刷新。
+      if (visitDead(err) && state.member) auth.logout();
+    });
+  }
+
+  function startVisitHeartbeat() {
+    if (visitTimer) clearInterval(visitTimer);
+    visitTimer = 0;
+    visitSid = '';
+    if (!state.member || !state.member.token) return;
+    pingVisit();
+  }
+
+  function closeVisit() {
+    if (!visitSid || !state.member || !state.member.token) return;
+    var sid = visitSid;
+    var tok = state.member.token;
+    visitSid = '';
+    try {
+      var cfg = (window.B8_CONFIG && window.B8_CONFIG.supabase) || {};
+      if (cfg.url && cfg.anonKey && window.fetch) {
+        fetch(String(cfg.url).replace(/\/+$/, '') + '/rest/v1/rpc/b8_presence_close', {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'apikey': cfg.anonKey,
+            'Authorization': 'Bearer ' + cfg.anonKey,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ p_token: tok, p_sid: sid })
+        }).catch(function () {});
+        return;
+      }
+      if (B8.sb && B8.sb.ready) {
+        B8.sb.rpc('b8_presence_close', {
+          p_token: tok,
+          p_sid: sid
+        }).catch(function () {});
+      }
+    } catch (e) {}
   }
 
   // 没登录也算一次「上线」：让服务器记 IP（浏览器拿不到自己的公网 IP）。
@@ -180,10 +230,24 @@
 
   /* ---------- 登录 ---------- */
 
+  function normStudentNo(raw) {
+    var d = String(raw || '').replace(/\s+/g, '').replace(/[^0-9]/g, '');
+    if (/^[0-9]{1,2}$/.test(d)) {
+      var n = parseInt(d, 10);
+      if (n >= 1 && n <= 44) return String(20282306 + n);
+    } else if (/^23[0-9]{2}$/.test(d)) {
+      var m = parseInt(d, 10);
+      if (m >= 2307 && m <= 2350) return '2028' + d;
+    }
+    return d;
+  }
+
+  auth.normNo = normStudentNo;
+
   auth.signin = function (no, name, pass) {
     if (!B8.sb || !B8.sb.ready) return Promise.reject(new Error('未配置数据库'));
     return B8.sb.rpc('b8_signin', {
-      p_no: no || '',
+      p_no: normStudentNo(no),
       p_name: name || '',
       p_pass: pass || ''
     });
@@ -192,6 +256,9 @@
   auth.logout = function () {
     var tok = auth.token();
     var mtok = auth.memberToken();
+    if (visitTimer) clearInterval(visitTimer);
+    visitTimer = 0;
+    visitSid = '';
     writeJson('local', K_MEMBER, null);
     writeJson('session', K_ELEV, null);
     state.member = null;
@@ -276,6 +343,21 @@
     setErr('');
   }
 
+  // v4.11.15：密码输错时记一条「学号 + 时间 + 设备」，只给超管控制台的「安全」页看。
+  // 绝不记密码；旧库还没有这个函数时静默跳过，不影响登录本身。
+  var failLogAt = 0;
+  function logLoginFail(no) {
+    if (!no || Date.now() - failLogAt < 20000) return;
+    failLogAt = Date.now();
+    try {
+      B8.sb.rpc('b8_login_fail', {
+        p_no: no,
+        p_kind: 'pass',
+        p_ua: String((navigator && navigator.userAgent) || '').slice(0, 160)
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
   function onGateSubmit(e) {
     e.preventDefault();
     setErr('');
@@ -285,12 +367,18 @@
       return;
     }
 
-    var no = gateEls.no ? String(gateEls.no.value || '').replace(/\s/g, '') : '';
+    var rawNo = gateEls.no ? String(gateEls.no.value || '').replace(/\s/g, '') : '';
+    var no = normStudentNo(rawNo);
     var name = gateEls.name ? String(gateEls.name.value || '').trim() : '';
     var pass = gateEls.pass ? String(gateEls.pass.value || '') : '';
     var pass2 = gateEls.pass2 ? String(gateEls.pass2.value || '') : '';
 
-    if (!/^\d{6,12}$/.test(no)) { setErr('学号是 8 位数字'); gateEls.no.focus(); return; }
+    if (!/^\d{6,12}$/.test(no)) {
+      setErr('请填 8 位学号（如 20282307）或班内学号（1–44）');
+      gateEls.no.focus();
+      return;
+    }
+    if (gateEls.no && no !== rawNo) gateEls.no.value = no;
     if (state.stage === 'setpass' && pass !== pass2) { setErr('两次密码不一致'); return; }
 
     var btn = gateEls.submit;
@@ -306,7 +394,7 @@
             exp: new Date(res.expires_at || Date.now() + 2592000000).getTime()
           };
           writeJson('local', K_MEMBER, state.member);
-          pingVisit();
+          startVisitHeartbeat();
           hideGate();
           broadcast();
           settle();
@@ -330,14 +418,20 @@
         }
         if (res.stage === 'pass') {
           state.pendingNo = no;
-          if (gateEls.hint) gateEls.hint.textContent = '欢迎回来，' + (res.name || '');
+          if (gateEls.hint) gateEls.hint.textContent = '欢迎回来。忘了密码可以找管理员重置。';
           showFields('pass');
           return;
         }
         throw new Error('未知的登录阶段：' + res.stage);
       })
       .catch(function (err) {
-        setErr(err && err.message ? err.message : '登录失败');
+        var msg = err && err.message ? err.message : '登录失败';
+        // 旧库的 b8_signin 还只说「学号或姓名不正确」；不管服务端哪句，密码阶段统一给人话，
+        // 免得用户看到「姓名不对」以为自己名字填错了。
+        var credErr = state.stage === 'pass' && /学号或密码|学号或姓名|密码不对|password/i.test(msg);
+        if (credErr) msg = '学号或密码不对，可以找管理员重置。';
+        setErr(msg);
+        if (credErr) logLoginFail(no);
       })
       .then(function () {
         if (btn) btn.disabled = false;
@@ -602,6 +696,13 @@
       (auth.isAdmin() ? ' · <span class="tag">' + B8.esc(auth.elevLabel() || auth.kind()) + '</span>' : '') +
       '</p>';
 
+    if (document.body && document.body.getAttribute('data-site') === 'fun') {
+      html +=
+        '<div class="modal-actions" style="margin-top:12px">' +
+          '<a class="btn ghost sm" href="me.html">个人主页 · 我的成绩</a>' +
+        '</div>';
+    }
+
     if (!auth.isAdmin()) {
       html +=
         '<div class="field" style="margin-top:18px">' +
@@ -634,7 +735,7 @@
         '<p class="mine-title">修改密码</p>' +
         '<div class="field"><label for="acct-old">原密码</label>' +
           '<input class="input" id="acct-old" type="password" autocomplete="current-password" maxlength="64"></div>' +
-        '<div class="field"><label for="acct-new">新密码（至少 6 位）</label>' +
+        '<div class="field"><label for="acct-new">新密码（1–64 个字符）</label>' +
           '<input class="input" id="acct-new" type="password" autocomplete="new-password" maxlength="64"></div>' +
         '<div class="field"><label for="acct-new2">再输一次新密码</label>' +
           '<input class="input" id="acct-new2" type="password" autocomplete="new-password" maxlength="64"></div>' +
@@ -674,7 +775,7 @@
       var newPass2 = ($('acct-new2').value || '');
       var saveBtn = $('acct-pass-save');
       if (!oldPass) { passStatus('先输原密码', 'err'); $('acct-old').focus(); return; }
-      if (newPass.length < 6) { passStatus('新密码至少 6 位', 'err'); $('acct-new').focus(); return; }
+      if (!newPass || newPass.length > 64) { passStatus('新密码不能为空，最多 64 个字符', 'err'); $('acct-new').focus(); return; }
       if (newPass !== newPass2) { passStatus('两次新密码不一致', 'err'); $('acct-new2').focus(); return; }
       if (newPass === oldPass) { passStatus('新密码不能和原密码一样', 'err'); $('acct-new').focus(); return; }
       saveBtn.disabled = true;
@@ -854,10 +955,17 @@
       B8.on(document, 'click', function () { setTimeout(syncAdminMenu, 0); });
     }
   }
+  auth.openLogin = function () {
+    closePanel();
+    ensureGate();
+    showGate();
+  };
+
   function boot() {
     initAccountButton();
     initAdminMenu();
     initCrossSite();
+    window.addEventListener('pagehide', closeVisit);
 
     // 从别的站带手牌过来的：先把手牌换成这个站的会话，再走正常启动
     var code = getQuery('login');
@@ -927,7 +1035,7 @@
       }
 
       if (state.member) {
-        pingVisit();
+        startVisitHeartbeat();
         hideSplash();
         hideGate();
         broadcast();

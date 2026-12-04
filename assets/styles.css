@@ -1849,6 +1849,85 @@ body.menu-merged .nav-toggle { display: none !important; }
   box-shadow: 0 0 0 2px var(--paper);
 }
 
+/* v4.6.0：预约棋局通知（不到一天时出现在首页） */
+.ntc.is-sched {
+  border-color: rgba(214, 158, 46, .45);
+  background: rgba(214, 158, 46, .08);
+}
+.ntc.is-sched .ntc-kicker { color: #8a5a00; }
+.ntc.is-sched .ntc-go { color: #8a5a00; }
+
+/* v4.11.32：超管控制台「上线」30分钟合并、在线分钟徽章与筛选栏（三站共用） */
+.visit-stats-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+.visit-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.visit-stat-pill b {
+  font-family: var(--mono);
+  font-weight: 700;
+  color: var(--ink);
+}
+.visit-stat-pill.is-live {
+  border-color: color-mix(in srgb, var(--jade) 42%, var(--line));
+  background: var(--jade-soft);
+  color: var(--jade);
+}
+.visit-stat-pill.is-live b { color: var(--jade); }
+.visit-stat-pill.is-muted { color: var(--ink-3); background: transparent; border-style: dashed; }
+
+.visit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.visit-search {
+  max-width: 240px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+}
+.visit-mins {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--seal) 10%, var(--paper-2));
+  color: var(--seal);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+.visit-mins.is-long {
+  background: var(--seal-soft);
+  border: 1px solid color-mix(in srgb, var(--seal) 30%, transparent);
+}
+.visit-action.is-page {
+  border-color: color-mix(in srgb, var(--jade) 38%, transparent);
+  background: var(--jade-soft);
+  color: var(--jade);
+}
+@media (max-width: 640px) {
+  .visit-search { max-width: 100%; width: 100%; }
+}
+
 
 /* ============================================================
    .site 专用样式（叠加在 _shared/base.css 之上）
