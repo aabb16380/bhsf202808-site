@@ -1351,6 +1351,7 @@
     { key: 'dm', name: '禁止私信' },
     { key: 'group_chat', name: '禁止群聊发言' },
     { key: 'room_chat', name: '禁止房间聊天' },
+    { key: 'tieba', name: '禁止贴吧发帖和回帖' },
     { key: 'lesson', name: '禁止信息课发言' },
     { key: 'ai', name: '禁止使用 AI' },
     { key: 'play', name: '禁止开房 / 对局' },

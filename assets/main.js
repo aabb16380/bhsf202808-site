@@ -387,6 +387,7 @@
     function section(id) { return onIndex ? '#' + id : 'index.html#' + id; }
     var siteName = (document.body && document.body.getAttribute('data-site')) || '';
     var msgHref = siteName === 'fun' ? 'messages.html' : section('messages');
+    var tiebaLink = '<a href="https://bhsf202808.fun/tieba.html">贴吧</a>';
     var fbLink = siteName === 'fun' ? '<a href="#" data-feedback>意见箱</a>' : '';
     // v3.7：八班 AI 只在 .fun 有独立页面，其它两站不出现这个入口
     var aiLink = siteName === 'fun' ? '<a href="ai.html" class="nav-ai-link">AI</a>' : '';
@@ -398,6 +399,7 @@
       '</span>' +
       '<a class="nav-msg-link" href="' + msgHref + '" data-msg-label>消息' +
         '<span class="nav-msg-dot" id="nav-msg-dot" hidden></span></a>' +
+      tiebaLink +
       '<div class="nav-dir">' +
         '<button class="nav-link nav-dir-btn" type="button" aria-expanded="false">目录</button>' +
         '<div class="nav-dir-menu">' +
@@ -406,7 +408,7 @@
           '<a href="' + msgHref + '">消息 / 信息课</a>' +
           '<a href="' + section('rank') + '">排行榜</a>' +
           '<a href="' + section('vote') + '">投票</a>' +
-          fbLink +
+          tiebaLink + fbLink +
           aiLink +
           '<a href="changelog.html">更新日志</a>' +
         '</div>' +
