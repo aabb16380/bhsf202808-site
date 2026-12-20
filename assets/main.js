@@ -286,6 +286,8 @@
 
   /* ---------- 主页「消息」按钮名字（超管可在控制台改） ---------- */
   var MSG_LABEL_LS = 'b8.messages.label.v2';
+  var MSG_LABEL_AT_LS = 'b8.msgLabel.at';
+  var MSG_LABEL_TTL = 6 * 3600 * 1000;
   // 默认就是「消息」；只有超管在控制台明确改名才显示别的。
   var MSG_LABEL_DEFAULT = '消息';
   var msgLabelPulling = false;
@@ -348,8 +350,18 @@
     return label;
   }
 
-  function pullMsgLabel() {
+  function pullMsgLabel(force) {
     if (msgLabelPulling) return;
+
+    if (!force) {
+      try {
+        var lastAt = Number(localStorage.getItem(MSG_LABEL_AT_LS) || 0);
+        if (lastAt && Date.now() - lastAt < MSG_LABEL_TTL) {
+          applyMsgLabel(cachedMsgLabel());
+          return;
+        }
+      } catch (e) {}
+    }
 
     if (!B8.sb || !B8.sb.ready || !B8.sb.rpc) { applyMsgLabel(cachedMsgLabel()); return; }
     msgLabelPulling = true;
@@ -357,6 +369,7 @@
     B8.sb.rpc('b8_site_setting_get', { p_key: 'messages_label' })
       .then(function (res) {
         if (epoch !== msgLabelEpoch) return;
+        try { localStorage.setItem(MSG_LABEL_AT_LS, String(Date.now())); } catch (e) {}
         var label = res && res.label;
         if (validMsgLabel(label)) setMsgLabel(label);
         else applyMsgLabel(cachedMsgLabel());
@@ -371,7 +384,7 @@
     current: cachedMsgLabel,
     apply: applyMsgLabel,
     set: setMsgLabel,
-    refresh: pullMsgLabel
+    refresh: function (force) { return pullMsgLabel(force !== false); }
   };
   // 控制台用 window.B8MsgLabel 找这个接口；保留别名，旧版控制台也不会失效。
   window.B8MsgLabel = B8.msgLabel;
@@ -387,7 +400,8 @@
     function section(id) { return onIndex ? '#' + id : 'index.html#' + id; }
     var siteName = (document.body && document.body.getAttribute('data-site')) || '';
     var msgHref = siteName === 'fun' ? 'messages.html' : section('messages');
-    var tiebaLink = '<a href="https://bhsf202808.fun/tieba.html">贴吧</a>';
+    var tiebaLink = '<a href="' + (siteName === 'fun' ? 'tieba.html' : 'https://bhsf202808.fun/tieba.html') + '">贴吧</a>';
+    var lessonLink = siteName === 'fun' ? '<a href="lesson.html">信息课</a>' : '';
     var fbLink = siteName === 'fun' ? '<a href="#" data-feedback>意见箱</a>' : '';
     // v3.7：八班 AI 只在 .fun 有独立页面，其它两站不出现这个入口
     var aiLink = siteName === 'fun' ? '<a href="ai.html" class="nav-ai-link">AI</a>' : '';
@@ -405,7 +419,8 @@
         '<div class="nav-dir-menu">' +
           '<a href="' + section('games') + '">小游戏</a>' +
           '<a href="' + section('photos') + '">照片墙</a>' +
-          '<a href="' + msgHref + '">消息 / 信息课</a>' +
+          '<a href="' + msgHref + '">消息</a>' +
+          lessonLink +
           '<a href="' + section('rank') + '">排行榜</a>' +
           '<a href="' + section('vote') + '">投票</a>' +
           tiebaLink + fbLink +
@@ -450,6 +465,15 @@
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       toggle.setAttribute('aria-label', open ? '收起菜单' : '打开菜单');
     });
+
+    if (!toggle.querySelector('#nav-toggle-dot')) {
+      var tDot = document.createElement('span');
+      tDot.className = 'nav-toggle-dot';
+      tDot.id = 'nav-toggle-dot';
+      tDot.hidden = true;
+      tDot.setAttribute('aria-hidden', 'true');
+      toggle.appendChild(tDot);
+    }
 
     B8.qsa('a', nav).forEach(function (a) {
       B8.on(a, 'click', function () {
@@ -545,14 +569,45 @@
     var menu = B8.qs('#more-menu');
     if (!btn || !menu) return;
 
-    // 棋室 / 多人游戏的「⋯」菜单也补一个意见箱入口
-    if (document.body && document.body.getAttribute('data-site') === 'fun' &&
-        !menu.querySelector('[data-feedback]')) {
-      var fbLink = document.createElement('a');
-      fbLink.href = '#';
-      fbLink.setAttribute('data-feedback', '');
-      fbLink.textContent = '意见箱';
-      menu.appendChild(fbLink);
+    // 棋室 / 多人游戏的「⋯」菜单也补一个消息红点、手机圆点和意见箱入口
+    if (document.body && document.body.getAttribute('data-site') === 'fun') {
+      if (!btn.querySelector('#more-menu-dot')) {
+        var mDot = document.createElement('span');
+        mDot.className = 'nav-toggle-dot';
+        mDot.id = 'more-menu-dot';
+        mDot.hidden = true;
+        mDot.setAttribute('aria-hidden', 'true');
+        btn.appendChild(mDot);
+      }
+      var existingMsg = menu.querySelector('a[href="messages.html"], a[href*="messages.html"]');
+      if (existingMsg) {
+        existingMsg.classList.add('nav-msg-link');
+        if (!existingMsg.querySelector('.nav-msg-dot')) {
+          var dSpan = document.createElement('span');
+          dSpan.className = 'nav-msg-dot';
+          dSpan.hidden = true;
+          existingMsg.appendChild(dSpan);
+        }
+      } else {
+        var msgLink = document.createElement('a');
+        msgLink.href = 'messages.html';
+        msgLink.className = 'nav-msg-link';
+        msgLink.setAttribute('data-msg-label', '');
+        msgLink.innerHTML = '消息<span class="nav-msg-dot" hidden></span>';
+        var themeItem = menu.querySelector('#theme-btn');
+        if (themeItem && themeItem.parentNode === menu) {
+          menu.insertBefore(msgLink, themeItem.nextSibling);
+        } else {
+          menu.insertBefore(msgLink, menu.firstChild);
+        }
+      }
+      if (!menu.querySelector('[data-feedback]')) {
+        var fbLink = document.createElement('a');
+        fbLink.href = '#';
+        fbLink.setAttribute('data-feedback', '');
+        fbLink.textContent = '意见箱';
+        menu.appendChild(fbLink);
+      }
     }
 
     function close() {
@@ -624,19 +679,20 @@
 
   function loadConsole() {
     if (consoleLoading || document.getElementById('console-js')) return;
-    if (!B8.auth || !B8.auth.isSuper || !B8.auth.isSuper()) return;
+    if (!B8.auth || !(B8.auth.isAdmin ? B8.auth.isAdmin() : (B8.auth.isSuper && B8.auth.isSuper()))) return;
     consoleLoading = true;
 
     var s = document.createElement('script');
     s.id = 'console-js';
     s.async = true;
-    s.src = 'assets/console.js?v=' + encodeURIComponent(window.B8_BUILD || '0') + (window.B8_T || '');
+    s.src = 'https://api.bhsf202808.fun/fun/assets/console.js?v=' + encodeURIComponent(window.B8_BUILD || '0') + (window.B8_T || '');
     s.onerror = function () {
       consoleLoading = false;
       if (s.parentNode) s.parentNode.removeChild(s);
       if (window.console) console.warn('[b8] 控制台模块没加载上');
     };
-    document.head.appendChild(s);
+    var prep = B8.auth.refreshCookie ? B8.auth.refreshCookie() : Promise.resolve({ ok: true });
+    prep.then(function () { document.head.appendChild(s); }).catch(s.onerror);
   }
 
   /* ---------- 意见箱：写建议 / 附一张图，超管在控制台看 ---------- */
@@ -799,7 +855,7 @@
         submit.textContent = '提交';
         var msg = (err && err.message) || '提交失败';
         if (/PGRST202|does not exist|Could not find|没有找到/i.test(msg)) {
-          msg = '数据库还没更新：要先执行 fix-v3.3.sql';
+          msg = '数据库还没更新：请先执行最新增量 SQL';
         }
         status(msg, true);
       });
@@ -824,8 +880,10 @@
     dm: '私信',
     group_chat: '群聊',
     room_chat: '房间聊天',
+    tieba: '贴吧发帖和回帖',
     lesson: '信息课发言',
     play: '开房 / 对局',
+    ai: '使用 AI',
     chat: '所有聊天',
     all: '全站'
   };
@@ -917,6 +975,10 @@
       show(st);
     }
 
+    var wsBanDelivered = false;
+    var lastAuthKey = '';
+    var fallbackTimer = 0;
+
     function refresh() {
       if (busy) return;
       if (!B8.auth || !B8.auth.isLogged || !B8.auth.isLogged() ||
@@ -931,11 +993,79 @@
       });
     }
 
-    document.addEventListener('b8:auth', refresh);
+    function syncAuth() {
+      var logged = !!(B8.auth && B8.auth.isLogged && B8.auth.isLogged() && B8.auth.token && B8.auth.token());
+      if (!logged) {
+        lastAuthKey = '';
+        wsBanDelivered = false;
+        clearTimeout(fallbackTimer);
+        remove();
+        return;
+      }
+      var key = (B8.auth.no && B8.auth.no()) || B8.auth.token();
+      if (lastAuthKey === key) return;
+      lastAuthKey = key;
+      wsBanDelivered = false;
+      clearTimeout(fallbackTimer);
+      fallbackTimer = setTimeout(function () {
+        if (!wsBanDelivered) refresh();
+      }, 2500);
+    }
+
+    if (B8.auth && B8.auth.ready) B8.auth.ready(syncAuth);
+    document.addEventListener('b8:auth', syncAuth);
     document.addEventListener('b8:ws-ban', function (ev) {
+      wsBanDelivered = true;
+      clearTimeout(fallbackTimer);
       applyState(ev && ev.detail ? ev.detail : null);
     });
-    refresh();
+    if (B8.auth && B8.auth.isLogged && B8.auth.isLogged()) syncAuth();
+  }
+
+  /* ---------- 页面聚焦 / 失焦活跃态（失焦默认下线、停轮询） ---------- */
+  function initPageActivity() {
+    var pageActive = !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+    var blurTimer = 0;
+
+    function setPageActive(next) {
+      next = !!next;
+      if (next === pageActive) return;
+      pageActive = next;
+      try {
+        document.dispatchEvent(new CustomEvent('b8:active', { detail: { active: pageActive } }));
+      } catch (e) {}
+    }
+
+    B8.isPageActive = function () { return pageActive; };
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        clearTimeout(blurTimer);
+        setPageActive(false);
+      } else if (typeof document.hasFocus !== 'function' || document.hasFocus()) {
+        clearTimeout(blurTimer);
+        setPageActive(true);
+      }
+    });
+
+    window.addEventListener('blur', function () {
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(function () {
+        if (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())) {
+          setPageActive(false);
+        }
+      }, 1500);
+    });
+
+    window.addEventListener('focus', function () {
+      clearTimeout(blurTimer);
+      if (!document.hidden) setPageActive(true);
+    });
+
+    window.addEventListener('pagehide', function () {
+      clearTimeout(blurTimer);
+      setPageActive(false);
+    });
   }
 
   /* ---------- 通知与禁言 WebSocket 推送（替代全站轮询） ---------- */
@@ -957,6 +1087,20 @@
     var reconnTimer = 0;
     var retryMs = 3000;
     var closedByUnload = false;
+    var closedByAuth = false;
+    var wantsRooms = false;
+    var lastRoomNotifyAt = 0;
+    var eventHttpBase = '';
+    try {
+      var cfgApi = (window.B8_CONFIG && (window.B8_CONFIG.engineApi || (window.B8_CONFIG.ai && window.B8_CONFIG.ai.api))) || '';
+      if (cfgApi) {
+        eventHttpBase = String(cfgApi).replace(/\/+$/, '');
+      } else if (/(^|\.)bhsf202808\.fun$/.test(location.hostname)) {
+        eventHttpBase = 'https://api.bhsf202808.fun';
+      } else {
+        eventHttpBase = wsUrl.replace(/^ws/i, 'http').replace(/\/ws\/events$/i, '');
+      }
+    } catch (e) {}
 
     function currentToken() {
       try {
@@ -967,18 +1111,46 @@
 
     function sendAuth() {
       if (!ws || ws.readyState !== 1) return;
-      try { ws.send(JSON.stringify({ type: 'auth', token: currentToken() })); } catch (e) {}
+      var tok = currentToken();
+      if (!tok) return;
+      try {
+        ws.send(JSON.stringify({
+          type: 'auth',
+          token: tok,
+          rooms: wantsRooms,
+          on_msg: !!document.getElementById('msg-shell')
+        }));
+      } catch (e) {}
+    }
+
+    function disconnect() {
+      closedByAuth = true;
+      clearInterval(pingTimer);
+      clearTimeout(reconnTimer);
+      pingTimer = 0;
+      reconnTimer = 0;
+      var cur = ws;
+      ws = null;
+      if (cur) {
+        try { cur.onclose = null; cur.onerror = null; cur.close(); } catch (e) {}
+      }
+    }
+
+    function isActive() {
+      if (B8.isPageActive) return B8.isPageActive();
+      return !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
     }
 
     function connect() {
-      if (closedByUnload) return;
+      if (closedByUnload || !currentToken()) return;
       if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+      closedByAuth = false;
       try { ws = new WebSocket(wsUrl); } catch (e) { scheduleReconnect(); return; }
 
       ws.onopen = function () {
         retryMs = 3000;
-        var tok = currentToken();
-        if (tok) sendAuth();
+        if (!currentToken()) { disconnect(); return; }
+        sendAuth();
         clearInterval(pingTimer);
         pingTimer = setInterval(function () {
           if (ws && ws.readyState === 1) {
@@ -999,6 +1171,20 @@
           try {
             document.dispatchEvent(new CustomEvent('b8:ws-ban', { detail: msg.state || { banned: false, scopes: [] } }));
           } catch (e) {}
+        } else if (msg.type === 'rooms') {
+          try {
+            document.dispatchEvent(new CustomEvent('b8:ws-rooms', {
+              detail: {
+                board: msg.board || [],
+                arcade: msg.arcade || [],
+                cached_at: msg.cached_at || 0
+              }
+            }));
+          } catch (e) {}
+        } else if (msg.type === 'msg') {
+          try {
+            document.dispatchEvent(new CustomEvent('b8:ws-msg', { detail: msg }));
+          } catch (e) {}
         }
       };
 
@@ -1006,13 +1192,13 @@
         clearInterval(pingTimer);
         pingTimer = 0;
         ws = null;
-        scheduleReconnect();
+        if (!closedByAuth && !closedByUnload && currentToken()) scheduleReconnect();
       };
       ws.onerror = function () {};
     }
 
     function scheduleReconnect() {
-      if (closedByUnload || reconnTimer) return;
+      if (closedByUnload || closedByAuth || reconnTimer || !currentToken()) return;
       reconnTimer = setTimeout(function () {
         reconnTimer = 0;
         retryMs = Math.min(30000, retryMs * 2);
@@ -1020,19 +1206,161 @@
       }, retryMs);
     }
 
-    B8.events = { sendAuth: sendAuth };
-    document.addEventListener('b8:auth', sendAuth);
+    function onAuthChange() {
+      if (currentToken()) {
+        if (ws && ws.readyState === 1) sendAuth();
+        else connect();
+      } else {
+        disconnect();
+      }
+    }
+
+    B8.events = {
+      sendAuth: sendAuth,
+      dismiss: function (id) {
+        if (ws && ws.readyState === 1 && Number(id) > 0) {
+          try { ws.send(JSON.stringify({ type: 'dismiss', id: Number(id) })); } catch (e) {}
+        }
+      },
+      subscribeRooms: function () {
+        wantsRooms = true;
+        if (ws && ws.readyState === 1) {
+          try { ws.send(JSON.stringify({ type: 'sub_rooms' })); } catch (e) {}
+        } else if (currentToken()) {
+          connect();
+        }
+      },
+      notifyRoomsChanged: function () {
+        var now = Date.now();
+        if (now - lastRoomNotifyAt < 350) return;
+        lastRoomNotifyAt = now;
+        if (ws && ws.readyState === 1) {
+          try {
+            ws.send(JSON.stringify({ type: 'room_changed' }));
+            return;
+          } catch (e) {}
+        }
+        var tok = currentToken();
+        if (tok && eventHttpBase && typeof fetch === 'function') {
+          try {
+            fetch(eventHttpBase + '/events/rooms-changed', {
+              method: 'POST',
+              headers: { 'x-b8-token': tok },
+              keepalive: true
+            }).catch(function () {});
+          } catch (e) {}
+        }
+      },
+      notifyMsg: function (action, threadId, opts) {
+        opts = opts || {};
+        var tid = Number(threadId) || 0;
+        var act = String(action || '').trim();
+        if (!act || tid <= 0) return;
+        var msgId = Number(opts.msg_id) || 0;
+        var targetNo = String(opts.target_no || '').trim();
+        if (ws && ws.readyState === 1) {
+          try {
+            ws.send(JSON.stringify({
+              type: 'msg_changed',
+              action: act,
+              thread_id: tid,
+              msg_id: msgId,
+              target_no: targetNo
+            }));
+            return;
+          } catch (e) {}
+        }
+        var tok = currentToken();
+        if (tok && eventHttpBase && typeof fetch === 'function') {
+          try {
+            fetch(eventHttpBase + '/events/msg-changed', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-b8-token': tok
+              },
+              body: JSON.stringify({
+                action: act,
+                thread_id: tid,
+                msg_id: msgId,
+                target_no: targetNo
+              }),
+              keepalive: true
+            }).catch(function () {});
+          } catch (e) {}
+        }
+      },
+      fetchOnline: function () {
+        var tok = currentToken();
+        if (!tok || !eventHttpBase || typeof fetch !== 'function') {
+          return Promise.resolve(null);
+        }
+        try {
+          return fetch(eventHttpBase + '/events/online', {
+            headers: { 'x-b8-token': tok }
+          }).then(function (r) {
+            return r.ok ? r.json() : null;
+          }).catch(function () { return null; });
+        } catch (e) {
+          return Promise.resolve(null);
+        }
+      },
+      isConnected: function () { return !!(ws && ws.readyState === 1); }
+    };
+    if (B8.auth && B8.auth.ready) B8.auth.ready(onAuthChange);
+    document.addEventListener('b8:auth', onAuthChange);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && currentToken() && (!ws || ws.readyState > 1)) {
+        retryMs = 3000;
+        connect();
+      }
+    });
+    document.addEventListener('b8:active', function (ev) {
+      if (ev && ev.detail && ev.detail.active && currentToken() && (!ws || ws.readyState > 1)) {
+        retryMs = 3000;
+        connect();
+      }
+    });
     window.addEventListener('pagehide', function () {
       closedByUnload = true;
       clearInterval(pingTimer);
       clearTimeout(reconnTimer);
       if (ws) { try { ws.close(); } catch (e) {} }
     });
-    connect();
+    onAuthChange();
   }
 
-  /* ---------- 破纪录即时提示：服务端返回 record=true 时立刻告诉玩家 ---------- */
+  /* ---------- 破纪录即时提示 + 房间状态实时广播 ---------- */
   function initRecordToast() {
+    var ROOM_RPCS = {
+      b8_board_create: 1, b8_board_create_local: 1, b8_board_join: 1,
+      b8_board_cancel: 1, b8_board_resign: 1, b8_board_end_local: 1,
+      b8_board_admin_close: 1, b8_board_draw: 1, b8_board_rematch_accept: 1,
+      b8_arcade_create: 1, b8_arcade_join: 1, b8_arcade_start: 1,
+      b8_arcade_leave: 1, b8_arcade_close: 1, b8_arcade_surrender: 1,
+      b8_arcade_admin_close: 1, b8_arcade_rematch_accept: 1,
+      b8_arcade_seat_add: 1, b8_arcade_kick: 1, b8_arcade_settings: 1, b8_pk_start: 1,
+      b8_tank_create: 1, b8_tank_join: 1, b8_tank_start: 1,
+      b8_tank_leave: 1, b8_tank_close: 1, b8_tank_finish: 1, b8_tank_rematch: 1
+    };
+    var LESSON_WAKE_RPCS = {
+      b8_lesson_help_add: 1, b8_lesson_help_post: 1,
+      b8_lesson_problem_add: 1, b8_lesson_problem_update: 1,
+      b8_lesson_ai_solution_admin: 1
+    };
+    function wakeLessonWorker() {
+      var cfg = window.B8_CONFIG || {};
+      var base = cfg.engineApi || (cfg.ai && cfg.ai.api) || 'https://api.bhsf202808.fun';
+      var tok = (B8.auth && ((B8.auth.memberToken && B8.auth.memberToken()) || B8.auth.token())) || '';
+      if (!base || !tok || typeof fetch !== 'function') return;
+      try {
+        fetch(String(base).replace(/\/+$/, '') + '/ai/lesson-wake', {
+          method: 'POST',
+          headers: { 'x-b8-token': tok },
+          keepalive: true
+        }).catch(function () {});
+      } catch (e) {}
+    }
     function hook() {
       if (!B8.sb || !B8.sb.rpc || B8.sb.__recordHooked) return;
       var orig = B8.sb.rpc;
@@ -1043,6 +1371,44 @@
             if (res && res.record) {
               B8.toast('新纪录！成绩已经上榜');
               if (B8.noticeBar && B8.noticeBar.load) B8.noticeBar.load(true);
+            }
+          }).catch(function () {});
+        } else if (ROOM_RPCS[fn] && p && p.then) {
+          p.then(function () {
+            if (B8.events && B8.events.notifyRoomsChanged) B8.events.notifyRoomsChanged();
+          }).catch(function () {});
+        } else if (LESSON_WAKE_RPCS[fn] && p && p.then) {
+          p.then(wakeLessonWorker).catch(function () {});
+        } else if (fn === 'b8_msg_send' && p && p.then) {
+          p.then(function (res) {
+            if (B8.events && B8.events.notifyMsg) {
+              var tid = (res && res.thread_id) || (args && args.p_id);
+              var mid = res && res.message && res.message.id;
+              B8.events.notifyMsg('send', tid, { msg_id: mid });
+            }
+          }).catch(function () {});
+        } else if (fn === 'b8_msg_dm_send' && p && p.then) {
+          p.then(function (res) {
+            if (B8.events && B8.events.notifyMsg && res && res.thread_id) {
+              B8.events.notifyMsg('send', res.thread_id, { msg_id: res.message && res.message.id });
+            }
+          }).catch(function () {});
+        } else if (fn === 'b8_msg_group_create' && p && p.then) {
+          p.then(function (res) {
+            if (B8.events && B8.events.notifyMsg && res && res.thread_id) {
+              B8.events.notifyMsg('update', res.thread_id);
+            }
+          }).catch(function () {});
+        } else if ((fn === 'b8_msg_group_add' || fn === 'b8_msg_group_kick') && p && p.then) {
+          p.then(function () {
+            if (B8.events && B8.events.notifyMsg && args && args.p_id) {
+              B8.events.notifyMsg('update', args.p_id, { target_no: args.p_no || '' });
+            }
+          }).catch(function () {});
+        } else if (fn === 'b8_msg_admin_close' && p && p.then) {
+          p.then(function () {
+            if (B8.events && B8.events.notifyMsg && args && args.p_id) {
+              B8.events.notifyMsg('update', args.p_id);
             }
           }).catch(function () {});
         }
@@ -1068,7 +1434,7 @@
       if (!B8.sb || !B8.sb.ready || !B8.sb.rpc) return;
       var key = a + '|' + d;
       var now = Date.now();
-      if (key === lastKey && now - lastAt < 1500) return;
+      if (key === lastKey && now - lastAt < 5000) return;
       lastKey = key;
       lastAt = now;
       // 复用已有的上线记录 RPC，不新增函数、不写服务器日志。
@@ -1079,12 +1445,203 @@
     };
   }
 
+  /* ---------- 全局消息未读红点 + WebSocket 即时提醒 ---------- */
+  function initGlobalMsgBadge() {
+    var unreadByThread = {};
+    var mutedServerIds = {};
+    var seenWsIds = {};
+    var lessonHelps = 0;
+    var explicitTotal = null;
+    var lastPullSig = '';
+    var pullSeq = 0;
+
+    function myNo() {
+      try { return (B8.auth && B8.auth.no && B8.auth.no()) || ''; } catch (e) { return ''; }
+    }
+    function myTok() {
+      try {
+        if (!B8.auth || !B8.auth.isLogged || !B8.auth.isLogged()) return '';
+        return (B8.auth.memberToken && B8.auth.memberToken()) || (B8.auth.token && B8.auth.token()) || '';
+      } catch (e) { return ''; }
+    }
+    function isLogged() {
+      try { return !!(B8.auth && B8.auth.isLogged && B8.auth.isLogged() && myTok()); } catch (e) { return false; }
+    }
+    function localMutedIds() {
+      var no = myNo();
+      if (!no) return [];
+      try {
+        var raw = localStorage.getItem('b8.msg.muted.v1.' + no);
+        var arr = JSON.parse(raw || '[]');
+        return Array.isArray(arr) ? arr.map(Number) : [];
+      } catch (e) { return []; }
+    }
+    function isMuted(tid, serverMuted) {
+      if (serverMuted || mutedServerIds[tid]) return true;
+      return localMutedIds().indexOf(Number(tid)) >= 0;
+    }
+    function publicUnreadFallback(card) {
+      if (!card) return 0;
+      if (card.unread_v2) return Math.max(0, Number(card.unread) || 0);
+      var total = Math.max(0, Number(card.message_count) || 0);
+      var no = myNo();
+      var countKey = 'b8.msg.public.count.' + no;
+      var seenCount = NaN;
+      try { seenCount = parseInt(localStorage.getItem(countKey), 10); } catch (e) {}
+      if (!isFinite(seenCount)) {
+        try { localStorage.setItem(countKey, String(total)); } catch (e) {}
+        return 0;
+      }
+      if (total <= seenCount) {
+        try { localStorage.setItem(countKey, String(total)); } catch (e) {}
+        return 0;
+      }
+      if (card.last && card.last.sender_no && String(card.last.sender_no) === String(no)) return 0;
+      return total - seenCount;
+    }
+    function msgUnreadSum() {
+      var sum = 0;
+      Object.keys(unreadByThread).forEach(function (k) {
+        var tid = Number(k);
+        if (!isMuted(tid, false)) sum += Math.max(0, Number(unreadByThread[k]) || 0);
+      });
+      return sum;
+    }
+    function paint(n) {
+      var count = Math.max(0, Math.round(Number(n) || 0));
+      var text = count > 99 ? '99+' : (count > 0 ? String(count) : '');
+      var tip = count > 0 ? (count + ' 条未读消息') : '';
+      B8.qsa('.nav-msg-dot').forEach(function (dot) {
+        dot.hidden = count <= 0;
+        dot.textContent = text;
+        dot.title = tip;
+        dot.setAttribute('aria-label', tip || '没有未读消息');
+      });
+      ['#nav-toggle-dot', '#more-menu-dot'].forEach(function (sel) {
+        var dot = B8.qs(sel);
+        if (!dot) return;
+        dot.hidden = count <= 0;
+        dot.title = tip;
+      });
+      var navToggle = B8.qs('#nav-toggle');
+      if (navToggle) {
+        var open = B8.qs('#nav') && B8.qs('#nav').classList.contains('open');
+        navToggle.setAttribute('aria-label', (open ? '收起菜单' : '打开菜单') + (count > 0 ? '（有未读消息）' : ''));
+      }
+      var moreBtn = B8.qs('#more-menu-btn');
+      if (moreBtn) {
+        moreBtn.setAttribute('aria-label', count > 0 ? '更多（有未读消息）' : '更多');
+      }
+    }
+    function repaintComputed() {
+      if (explicitTotal !== null) {
+        paint(explicitTotal);
+      } else {
+        paint(msgUnreadSum() + Math.max(0, Number(lessonHelps) || 0));
+      }
+    }
+    function applyThreadsPayload(res) {
+      unreadByThread = {};
+      mutedServerIds = {};
+      if (res && res.public && res.public.id) {
+        var pub = res.public;
+        var pid = Number(pub.id);
+        mutedServerIds[pid] = !!pub.muted;
+        unreadByThread[pid] = publicUnreadFallback(pub);
+      }
+      ((res && res.dms) || []).concat((res && res.groups) || []).forEach(function (c) {
+        if (!c || !c.id) return;
+        var id = Number(c.id);
+        mutedServerIds[id] = !!c.muted;
+        unreadByThread[id] = Math.max(0, Number(c.unread) || 0);
+      });
+      repaintComputed();
+    }
+    function pullInitial(force) {
+      if (document.getElementById('msg-shell')) return Promise.resolve();
+      var site = (document.body && document.body.getAttribute('data-site')) || '';
+      if (site !== 'fun') return Promise.resolve();
+      if (!isLogged() || !B8.sb || !B8.sb.ready || !B8.sb.rpc) {
+        lastPullSig = '';
+        unreadByThread = {};
+        mutedServerIds = {};
+        lessonHelps = 0;
+        repaintComputed();
+        return Promise.resolve();
+      }
+      var sig = String(myNo()) + '|' + String(myTok()).slice(0, 12);
+      if (!force && sig === lastPullSig) return Promise.resolve();
+      lastPullSig = sig;
+      var seq = ++pullSeq;
+      return B8.sb.rpc('b8_msg_threads', { p_token: myTok() }).then(function (res) {
+        if (seq !== pullSeq) return;
+        applyThreadsPayload(res || {});
+      }).catch(function () {});
+    }
+
+    B8.msgBadge = {
+      paint: paint,
+      set: function (n) {
+        explicitTotal = Math.max(0, Math.round(Number(n) || 0));
+        paint(explicitTotal);
+      },
+      setLessonHelps: function (n) {
+        lessonHelps = Math.max(0, Math.round(Number(n) || 0));
+        if (!document.getElementById('msg-shell')) {
+          explicitTotal = null;
+          repaintComputed();
+        }
+      },
+      refresh: function () {
+        lastPullSig = '';
+        return pullInitial(true);
+      }
+    };
+
+    document.addEventListener('b8:ws-msg', function (ev) {
+      if (document.getElementById('msg-shell')) return;
+      if (!isLogged()) return;
+      var d = (ev && ev.detail) || {};
+      var tid = Number(d.thread_id) || 0;
+      if (d.action === 'send' && d.message) {
+        var m = d.message;
+        if (m.sender_no && String(m.sender_no) === String(myNo())) return;
+        if (m.id != null) {
+          var mid = String(m.id);
+          if (seenWsIds[mid]) return;
+          seenWsIds[mid] = 1;
+        }
+        if (isMuted(tid, false)) return;
+        explicitTotal = null;
+        unreadByThread[tid] = (Number(unreadByThread[tid]) || 0) + 1;
+        repaintComputed();
+      } else if (d.action === 'read' && tid > 0) {
+        var readerNo = String(d.reader_no || d.sender_no || '');
+        if (!readerNo || readerNo === String(myNo())) {
+          explicitTotal = null;
+          unreadByThread[tid] = 0;
+          repaintComputed();
+        }
+      } else if (d.action === 'update') {
+        pullInitial(true);
+      }
+    });
+
+    if (B8.auth && B8.auth.ready) B8.auth.ready(function () { pullInitial(false); });
+    else pullInitial(false);
+    document.addEventListener('b8:auth', function () { pullInitial(false); });
+    window.addEventListener('pageshow', function (ev) {
+      if (ev && ev.persisted) pullInitial(true);
+    });
+  }
+
   /* ---------- 启动 ---------- */
   function boot() {
+    initPageActivity();
     initNav();
+    initMore();
     applyMsgLabel(cachedMsgLabel());
     pullMsgLabel();
-    initMore();
     initReveal();
     initYear();
     initBuild();
@@ -1094,6 +1651,7 @@
     initActivity();
     initBanNotice();
     initEventsWs();
+    initGlobalMsgBadge();
     loadConsole();
     document.addEventListener('b8:auth', loadConsole);
   }
